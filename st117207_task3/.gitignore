@@ -1,0 +1,18 @@
+# Служебные файлы LaTeX
+report/report.aux
+report/report.log
+report/report.toc
+report/report.out
+
+# Кэш Python и служебные файлы
+__pycache__/
+*.pyc
+_preview/
+build_final.log
+
+# Исходные каналы UCI (≈325 МБ, скачиваются `python build.py download`)
+data/raw/channels/
+data/raw/_uci_hydraulic.zip
+
+# Архивы сдачи
+*.zip

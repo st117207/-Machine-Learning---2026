@@ -1,0 +1,15 @@
+\begin{table}[H]
+\centering
+\scriptsize
+\caption{Кластеризация внутри уровней охладителя: качество KMeans, Ward и DBSCAN}\label{tab:cooler-quality}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{crrrrrrrrrr}
+\toprule
+Охл., \% & $n$ & $k$ & Размеры & Силуэт & Д.--Б. & Устойч. & Силуэт Ward & Групп DBSCAN & Шум, \% & Силуэт DBSCAN \\
+\midrule
+3 & 732 & 3 & 379/228/125 & 0,428 & 0,952 & 0,977 & 0,423 & 2 & 6,7 & 0,409 \\
+20 & 732 & 3 & 320/212/200 & 0,338 & 1,213 & 0,944 & 0,336 & 1 & 3,0 & --- \\
+100 & 741 & 3 & 295/237/209 & 0,331 & 1,148 & 0,908 & 0,337 & 1 & 2,3 & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}

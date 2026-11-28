@@ -9,16 +9,20 @@ PS1, PS2, PS3, FS1, TS1, EPS1, VS1 по каждому из 2 205 циклов �
 --------
 * Хронологическое разбиение 70/30 по номерам циклов: обучение — циклы
   1–1544, тест — 1545–2205. Дополнительно блочное разбиение по 50
-  последовательных циклов (проверка устойчивости к смене режимов).
-* Из 28 циклопризнаков исключены PS2_min, PS3_min и FS1_min (постоянные или
-  почти постоянные), в анализе 25 признаков.
+  последовательных циклов.
+* Из 28 циклопризнаков исключены постоянные и почти постоянные; в анализе
+  25 признаков.
 * PCA сопоставлена в двух вариантах предобработки: только центрирование и
-  стандартизация. Спектр, накопленная дисперсия и ошибка восстановления
-  (inverse_transform) на отложенных циклах при k = 1..10.
+  стандартизация. Спектр и ошибка восстановления (inverse_transform) на
+  отложенных циклах при k = 1..10.
 * FactorAnalysis на тех же 25 исходных признаках (2, 3, 5 факторов):
   нагрузки, noise_variance_, правдоподобие на отложенных циклах.
 * KMeans, AgglomerativeClustering (ward) и DBSCAN — на одной фиксированной
   подвыборке 1 200 циклов и одних и тех же четырёх PCA-координатах.
+* Подгруппы охладителя (3, 20 и 100 %): PCA и стандартизация обучаются на
+  первых 70 % циклов подгруппы, кластеризуются все её циклы. Согласие с
+  клапаном и гидроаккумулятором сравнивается с глобальным KMeans,
+  ограниченным подгруппой, и с 95-м процентилем перестановок.
 * Метки состояний узлов из profile.txt в признаки не входят; они используются
   только для послетаковой проверки состава групп.
 """
@@ -26,7 +30,6 @@ from __future__ import annotations
 
 import json
 import sys
-import warnings
 
 import matplotlib
 matplotlib.use("Agg")
@@ -34,8 +37,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
-from scipy.cluster.hierarchy import dendrogram, linkage
 from scipy.stats import spearmanr
 from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
 from sklearn.decomposition import PCA, FactorAnalysis
@@ -44,20 +45,15 @@ from sklearn.metrics import (adjusted_rand_score, davies_bouldin_score,
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
 
-from config import (ACCUM_NAMES, BLOCK_SIZE, CHANNEL_DESC, CHANNEL_GROUP,
-                    CHANNEL_NAMES, CHANNEL_RATE, CHANNEL_UNITS, CLUSTER_MAX_OBJ,
-                    CLUSTER_PCS, COOLER_NAMES, DBSCAN_EPS_GRID,
-                    DBSCAN_MIN_SAMPLES, FA_COMPONENTS, FA_MAX_ROWS, FEATURES,
-                    FEATURE_GROUP, FIG_DIR, K_RANGE, LABELS, LABEL_NAMES,
-                    N_PCA_MAX, N_STABILITY, PCA_MAX_ROWS, PROC_DIR,
+from config import (ACCUM_NAMES, BLOCK_SIZE, CHANNEL_UNITS, CLUSTER_MAX_OBJ,
+                    CLUSTER_PCS, COOLER_LEVELS, COOLER_NAMES,
+                    DBSCAN_EPS_GRID, DBSCAN_MIN_SAMPLES, FA_COMPONENTS,
+                    FEATURES, FEATURE_GROUP, FIG_DIR, K_RANGE, LABELS,
+                    LABEL_NAMES, N_PCA_MAX, N_PERMUTATIONS, N_STABILITY,
                     PUMP_NAMES, RANDOM_STATE, RESULTS_JSON, STABLE_NAMES,
-                    STATS, TAB_DIR, TRAIN_FRAC, VALVE_NAMES)
-from data import (audit, blocked_split, build_aggregates,
-                  chronological_split, cluster_subsample, load_dataset,
-                  load_example_cycle)
-
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", category=FutureWarning)
+                    TAB_DIR, TRAIN_FRAC, VALVE_NAMES)
+from data import (audit, blocked_split, build_aggregates, chronological_split,
+                  cluster_subsample, load_dataset)
 
 plt.rcParams.update({
     "font.family": "DejaVu Sans",
@@ -74,13 +70,11 @@ NOISE_COLOR = "#b0b0b0"
 COOLER_COLORS = {3: "#d62728", 20: "#ff7f0e", 100: "#1f77b4"}
 VALVE_COLORS = {73: "#d62728", 80: "#ff7f0e", 90: "#2ca02c", 100: "#1f77b4"}
 ACCUM_COLORS = {90: "#d62728", 100: "#ff7f0e", 115: "#2ca02c", 130: "#1f77b4"}
-PUMP_COLORS = {0: "#1f77b4", 1: "#ff7f0e", 2: "#d62728"}
 
 STAT_SHORT = {"mean": "среднее", "std": "СКО", "min": "минимум",
               "max": "максимум"}
 STAT_TICK = {"mean": "ср", "std": "СКО", "min": "мин", "max": "макс"}
-# Порядок строк в тепловых картах нагрузок — по физическим группам
-GROUP_ORDER = ["Давление", "Расход", "Температура", "Мощность", "Вибрация"]
+LEVEL_SUFFIX = {3: "Three", 20: "Twenty", 100: "Hundred"}
 
 
 # ---------------------------------------------------------------------------
@@ -110,11 +104,6 @@ def tex_escape(s: str) -> str:
             "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
             "^": r"\textasciicircum{}"}
     return "".join(repl.get(ch, ch) for ch in str(s))
-
-
-def feature_tex(f: str) -> str:
-    ch, st = f.split("_")
-    return f"{ch}, {STAT_SHORT[st]}"
 
 
 def jsonable(obj):
@@ -159,8 +148,6 @@ def pca_analysis(X: np.ndarray, tr: np.ndarray, te: np.ndarray,
                random_state=RANDOM_STATE).fit(Atr)
     loadings = _fix_component_signs(full.components_.T)
 
-    std_tr = Atr.std(axis=0)
-    std_tr[std_tr == 0] = 1.0
     std_orig = X[tr].std(axis=0)
     std_orig[std_orig == 0] = 1.0
     rmse, rrmse = [], []
@@ -250,12 +237,7 @@ def label_match(lab: np.ndarray, truth: np.ndarray) -> dict:
 
 def _relabel_by_median(lab: np.ndarray, idx: np.ndarray,
                        cycles: np.ndarray) -> tuple[np.ndarray, dict]:
-    """Перенумеровать группы по возрастанию медианного номера цикла.
-
-    Нумерация sklearn произвольна: без переупорядочивания «группа 1» могла
-    оказаться как ранней, так и поздней. Порядок по времени делает таблицы и
-    рисунки сопоставимыми между алгоритмами.
-    """
+    """Перенумеровать группы по возрастанию медианного номера цикла."""
     uniq = [int(c) for c in np.unique(lab) if c != -1]
     order = sorted(uniq, key=lambda c: float(np.median(cycles[idx][lab == c])))
     mapping = {old: new for new, old in enumerate(order)}
@@ -297,6 +279,15 @@ def contingency(lab: np.ndarray, truth: np.ndarray, levels) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Кластеризация
+# ---------------------------------------------------------------------------
+
+def _ari_row(lab: np.ndarray, truth: dict) -> dict:
+    """ARI с каждым уровнем состояний; шум DBSCAN исключается."""
+    return {key: label_match(lab, vals)["ari"] for key, vals in truth.items()}
+
+
 def sweep_partition(Z: np.ndarray, algo: str, truth: dict) -> dict:
     """KMeans или Ward: k = 2..6, силуэт, Дэвис—Болдин, устойчивость."""
     rows = []
@@ -309,27 +300,18 @@ def sweep_partition(Z: np.ndarray, algo: str, truth: dict) -> dict:
         q = cluster_quality(Z, lab)
         sm, ss = stability_score(Z, k, lab, algo)
         sizes = np.bincount(lab).tolist()
-        row = {
+        rows.append({
             "k": k, "sizes": sorted(sizes, reverse=True),
             "silhouette": q["silhouette"], "db": q["db"],
             "stab_mean": sm, "stab_std": ss,
-            "ari_cooler": label_match(lab, truth["cooler"])["ari"],
-            "ari_valve": label_match(lab, truth["valve"])["ari"],
-            "ari_accum": label_match(lab, truth["accum"])["ari"],
-            "ari_pump": label_match(lab, truth["pump"])["ari"],
-        }
-        rows.append(row)
-    return {"rows": rows, "labels": None}
+            "ari": _ari_row(lab, truth),
+        })
+    return {"rows": rows}
 
 
 def select_k(rows: list[dict], n_obj: int) -> int:
     """Правило выбора k: устойчивость >= 0,90, все группы >= 5 % объектов,
-    затем наименьшее k, силуэт которого не ниже 95 % от максимального.
-
-    Ограничение на размер группы отсекает вырожденные группы из нескольких
-    циклов, а порог 95 % не позволяет выбирать k только из-за монотонного
-    роста силуэта с числом групп.
-    """
+    затем наименьшее k, силуэт которого не ниже 95 % от максимального."""
     cand = [r for r in rows
             if r["stab_mean"] >= 0.90
             and min(r["sizes"]) >= 0.05 * n_obj
@@ -341,12 +323,13 @@ def select_k(rows: list[dict], n_obj: int) -> int:
     return min(r["k"] for r in ok)
 
 
-def dbscan_sweep(Z: np.ndarray, truth: dict, min_samples: int) -> dict:
+def dbscan_sweep(Z: np.ndarray, min_samples: int) -> dict:
     nn = NearestNeighbors(n_neighbors=min_samples).fit(Z)
     dist, _ = nn.kneighbors(Z)
     kdist = np.sort(dist[:, -1])
     eps_rule = float(np.percentile(kdist, 90))
-    eps_chosen = min(e for e in DBSCAN_EPS_GRID if e >= eps_rule)
+    eps_chosen = next((e for e in DBSCAN_EPS_GRID if e >= eps_rule),
+                      DBSCAN_EPS_GRID[-1])
 
     rows = []
     for eps in DBSCAN_EPS_GRID:
@@ -357,7 +340,6 @@ def dbscan_sweep(Z: np.ndarray, truth: dict, min_samples: int) -> dict:
         rows.append({
             "eps": float(eps), "n_clusters": int(n_cl), "noise": noise,
             "silhouette": q["silhouette"], "db": q["db"],
-            "ari_cooler": label_match(lab, truth["cooler"])["ari"],
         })
     return {
         "kdist": kdist, "eps_rule": eps_rule, "eps": eps_chosen,
@@ -365,75 +347,160 @@ def dbscan_sweep(Z: np.ndarray, truth: dict, min_samples: int) -> dict:
     }
 
 
+def _perm_q95(lab: np.ndarray, truth: np.ndarray,
+              n_perm: int = N_PERMUTATIONS, seed: int = RANDOM_STATE) -> float:
+    """95-й процентиль ARI при случайной перестановке метки."""
+    rng = np.random.default_rng(seed)
+    vals = [adjusted_rand_score(rng.permutation(truth), lab)
+            for _ in range(n_perm)]
+    return float(np.percentile(vals, 95))
+
+
+def cooler_subgroups(Xa: np.ndarray, cycles: np.ndarray, truth: dict,
+                     glob_labels: np.ndarray,
+                     feat_names: list[str]) -> tuple[dict, list[dict]]:
+    """Кластеризация внутри каждого уровня охладителя.
+
+    PCA и стандартизация обучаются на первых 70 % циклов подгруппы, затем
+    проецируются все её циклы. Сравнение с клапаном и гидроаккумулятором
+    включает локальный ARI, ARI глобального KMeans на тех же циклах и
+    нулевой уровень по перестановкам.
+    """
+    rows, plot = [], []
+    for lev in COOLER_LEVELS:
+        idx = np.where(truth["cooler"] == lev)[0]
+        n = len(idx)
+        n_tr = int(round(TRAIN_FRAC * n))
+        tr = idx[:n_tr]
+        sc = StandardScaler().fit(Xa[tr])
+        A = sc.transform(Xa[idx])
+        p = PCA(n_components=CLUSTER_PCS, svd_solver="full",
+                random_state=RANDOM_STATE).fit(A[:n_tr])
+        Z = p.transform(A)
+        sd = Z[:n_tr].std(axis=0)
+        sd[sd < 1e-12] = 1.0
+        Z = Z / sd
+        share = float(np.sum(p.explained_variance_ratio_))
+
+        truth_sub = {k: v[idx] for k, v in truth.items()}
+        km = sweep_partition(Z, "kmeans", truth_sub)
+        k = select_k(km["rows"], n)
+        km_lab = KMeans(n_clusters=k, n_init=20,
+                        random_state=RANDOM_STATE).fit_predict(Z)
+        ag_lab = AgglomerativeClustering(n_clusters=k,
+                                         linkage="ward").fit_predict(Z)
+        db = dbscan_sweep(Z, DBSCAN_MIN_SAMPLES)
+        db_lab = DBSCAN(eps=db["eps"],
+                        min_samples=DBSCAN_MIN_SAMPLES).fit_predict(Z)
+
+        local = np.arange(n)
+        cyc = cycles[idx]
+        km_lab, _ = _relabel_by_median(km_lab, local, cyc)
+        ag_lab, _ = _relabel_by_median(ag_lab, local, cyc)
+        db_lab, _ = _relabel_by_median(db_lab, local, cyc)
+
+        km_q = cluster_quality(Z, km_lab)
+        ag_q = cluster_quality(Z, ag_lab)
+        db_q = cluster_quality(Z, db_lab)
+        stab = stability_score(Z, k, km_lab, "kmeans")
+
+        # Треть кампании внутри подгруппы: проверка, не является ли согласие
+        # с меткой просто отражением медленного временнóго дрейфа.
+        tert = np.zeros(n, dtype=int)
+        for t, part in enumerate(np.array_split(np.arange(n), 3)):
+            tert[part] = t
+
+        ari = {}
+        for key in ("valve", "accum"):
+            y = truth_sub[key]
+            ari[key] = {
+                "local": label_match(km_lab, y)["ari"],
+                "global": float(adjusted_rand_score(glob_labels[idx], y)),
+                "q95": _perm_q95(km_lab, y),
+            }
+
+        std_sub = Xa[idx].std(axis=0)
+        row = {
+            "level": int(lev), "n": int(n), "n_train": int(n_tr),
+            "k": int(k), "sizes": sorted(np.bincount(km_lab).tolist(),
+                                         reverse=True),
+            "silhouette": km_q["silhouette"], "db": km_q["db"],
+            "stab_mean": stab[0], "stab_std": stab[1],
+            "ward_silhouette": ag_q["silhouette"],
+            "ward_db": ag_q["db"],
+            "dbscan": {
+                "eps": float(db["eps"]), "eps_rule": float(db["eps_rule"]),
+                "n_clusters": int(len(set(db_lab.tolist()))
+                                  - (1 if -1 in db_lab else 0)),
+                "noise": float(np.mean(db_lab == -1)),
+                "silhouette": db_q["silhouette"], "db": db_q["db"],
+            },
+            "ari": ari,
+            "ari_time": float(adjusted_rand_score(tert, km_lab)),
+            "label_time": {key: float(adjusted_rand_score(tert,
+                                                          truth_sub[key]))
+                           for key in ("valve", "accum")},
+            "pca_share": share,
+            "min_std": float(std_sub.min()),
+            "min_std_feature": feat_names[int(np.argmin(std_sub))],
+            "cycle_min": int(cyc.min()), "cycle_max": int(cyc.max()),
+            "stable": float(np.mean(truth["stable"][idx] == 0)),
+        }
+        rows.append(row)
+        plot.append({"level": int(lev), "k": int(k), "Z": Z,
+                     "km": km_lab, "valve": truth_sub["valve"],
+                     "accum": truth_sub["accum"]})
+    return {"levels": list(COOLER_LEVELS), "rows": rows}, plot
+
+
+def pcs_robustness(Xa: np.ndarray, truth: dict) -> list[dict]:
+    """Проверка вывода о подгруппах при 2, 3 и 4 главных компонентах."""
+    out = []
+    for npc in (2, 3, 4):
+        for lev in COOLER_LEVELS:
+            idx = np.where(truth["cooler"] == lev)[0]
+            n = len(idx)
+            n_tr = int(round(TRAIN_FRAC * n))
+            sc = StandardScaler().fit(Xa[idx[:n_tr]])
+            A = sc.transform(Xa[idx])
+            p = PCA(n_components=npc, svd_solver="full",
+                    random_state=RANDOM_STATE).fit(A[:n_tr])
+            Z = p.transform(A)
+            sd = Z[:n_tr].std(axis=0)
+            sd[sd < 1e-12] = 1.0
+            Z = Z / sd
+            truth_sub = {k: v[idx] for k, v in truth.items()}
+            km = sweep_partition(Z, "kmeans", truth_sub)
+            k = select_k(km["rows"], n)
+            lab = KMeans(n_clusters=k, n_init=20,
+                         random_state=RANDOM_STATE).fit_predict(Z)
+            out.append({
+                "n_pcs": int(npc), "level": int(lev), "k": int(k),
+                "stab": stability_score(Z, k, lab, "kmeans")[0],
+                "valve": label_match(lab, truth_sub["valve"])["ari"],
+                "accum": label_match(lab, truth_sub["accum"])["ari"],
+            })
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Рисунки
 # ---------------------------------------------------------------------------
 
-def fig_signals(ex: dict) -> None:
-    fig, axes = plt.subplots(4, 2, figsize=(6.9, 6.4), sharex=True)
-    axes = axes.ravel()
-    for ax, ch in zip(axes, CHANNEL_NAMES):
-        y = ex[ch]
-        t = np.arange(len(y)) / CHANNEL_RATE[ch]
-        ax.plot(t, y, lw=0.7, color="#1f4e79")
-        ax.set_title(f"{ch}: {CHANNEL_DESC[ch].lower()}, "
-                     f"{CHANNEL_UNITS[ch]} ({CHANNEL_RATE[ch]} Гц)",
-                     fontsize=8.5)
-        ax.tick_params(labelsize=8)
-        ax.grid(alpha=0.25)
-    axes[-1].axis("off")
-    for ax in axes[4:6]:
-        ax.set_xlabel("Время цикла, с", fontsize=8.5)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig1_signals.pdf")
-    plt.close(fig)
-
-
-def fig_correlation(X: np.ndarray, features: list[str]) -> None:
-    corr = np.nan_to_num(np.corrcoef(X, rowvar=False), nan=0.0)
-    fig, ax = plt.subplots(figsize=(6.4, 5.6))
-    im = ax.imshow(corr, cmap="RdBu_r", vmin=-1, vmax=1)
-    labels = [f"{f.split('_')[0]}·{STAT_TICK[f.split('_')[1]]}"
-              for f in features]
-    ax.set_xticks(range(len(features)))
-    ax.set_yticks(range(len(features)))
-    ax.set_xticklabels(labels, rotation=90, fontsize=6.2)
-    ax.set_yticklabels(labels, fontsize=6.2)
-    for b in _row_bounds(features):
-        ax.axhline(b - 0.5, color="k", lw=0.6)
-        ax.axvline(b - 0.5, color="k", lw=0.6)
-    ax.grid(False)
-    cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
-    cb.set_label("Коэффициент корреляции Пирсона", fontsize=8)
-    cb.ax.tick_params(labelsize=7)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig2_correlation.pdf")
-    plt.close(fig)
-
-
-def fig_drift(cycles: np.ndarray, ts1: np.ndarray, cooler: np.ndarray,
-              scores: np.ndarray) -> None:
-    fig, axes = plt.subplots(2, 1, figsize=(6.7, 4.8), sharex=True)
-    cyc = cycles
-    cool = cooler
-    axes[0].scatter(cyc, ts1, s=3, c=[COOLER_COLORS[v] for v in cool])
-    axes[0].set_ylabel("TS1, среднее за цикл, °C")
-    handles = [Line2D([], [], marker="o", ls="", color=COOLER_COLORS[v],
-                      label=f"{v} % ({COOLER_NAMES[v]})")
-               for v in (3, 20, 100)]
-    axes[0].legend(handles=handles, fontsize=7.2, loc="upper right")
-    axes[1].scatter(cyc, scores[:, 0], s=3,
-                    c=[COOLER_COLORS[v] for v in cool])
-    axes[1].set_ylabel("PC1 (стандартизация)")
-    axes[1].set_xlabel("Номер цикла")
-    for ax in axes:
-        ax.grid(alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig3_drift.pdf")
-    plt.close(fig)
+def _row_bounds(features: list[str]) -> list[int]:
+    """Границы физических групп в списке признаков."""
+    bounds = []
+    prev = None
+    for i, f in enumerate(features):
+        g = FEATURE_GROUP[f]
+        if prev is not None and g != prev:
+            bounds.append(i)
+        prev = g
+    return bounds
 
 
 def fig_spectrum(pca_std: dict, pca_cent: dict) -> None:
+    """Доли объяснённой дисперсии: стандартизация и центрирование."""
     fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.1))
     for ax, d, title in ((axes[0], pca_std, "Стандартизация"),
                          (axes[1], pca_cent, "Только центрирование")):
@@ -450,63 +517,19 @@ def fig_spectrum(pca_std: dict, pca_cent: dict) -> None:
         ax2.grid(False)
         ax.set_title(title, fontsize=9.5)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig4_spectrum.pdf")
+    fig.savefig(FIG_DIR / "fig1_spectrum.pdf")
     plt.close(fig)
-
-
-def fig_reconstruction(pca_std: dict, pca_cent: dict,
-                       pca_std_bl: dict, pca_cent_bl: dict) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.1))
-    k = np.arange(1, N_PCA_MAX + 1)
-    plots = [
-        (pca_std["rmse"], "станд., хроно", "#1f77b4", "-"),
-        (pca_std_bl["rmse"], "станд., блоки", "#1f77b4", "--"),
-        (pca_cent["rmse"], "центр., хроно", "#ff7f0e", "-"),
-        (pca_cent_bl["rmse"], "центр., блоки", "#ff7f0e", "--"),
-    ]
-    for y, lab, c, ls in plots:
-        axes[0].plot(k, y, color=c, ls=ls, marker="o", ms=3, lw=1.2, label=lab)
-    axes[0].set_yscale("log")
-    axes[0].set_ylabel("RMSE восстановления")
-    axes[0].legend(fontsize=6.6, loc="upper right")
-    plots = [
-        (pca_std["rrmse"], "станд., хроно", "#1f77b4", "-"),
-        (pca_std_bl["rrmse"], "станд., блоки", "#1f77b4", "--"),
-        (pca_cent["rrmse"], "центр., хроно", "#ff7f0e", "-"),
-        (pca_cent_bl["rrmse"], "центр., блоки", "#ff7f0e", "--"),
-    ]
-    for y, lab, c, ls in plots:
-        axes[1].plot(k, y, color=c, ls=ls, marker="o", ms=3, lw=1.2)
-    axes[1].set_ylabel("Относительная RMSE")
-    for ax in axes:
-        ax.set_xlabel("Число компонент $k$")
-        ax.set_xticks(k)
-        ax.tick_params(labelsize=8)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig5_reconstruction.pdf")
-    plt.close(fig)
-
-
-def _row_bounds(features: list[str]) -> list[int]:
-    """Границы физических групп в списке признаков."""
-    bounds = []
-    prev = None
-    for i, f in enumerate(features):
-        g = FEATURE_GROUP[f]
-        if prev is not None and g != prev:
-            bounds.append(i)
-        prev = g
-    return bounds
 
 
 def fig_loadings(pca_std: dict, fa: dict, features: list[str]) -> None:
+    """Нагрузки PCA (4 компоненты) и FA (2 фактора) по группам датчиков."""
     order = list(range(len(features)))
     pcaL = pca_std["loadings"][order, :4]
-    faL = fa[3]["loadings"][order, :3]
+    faL = fa[2]["loadings"][order, :2]
     labels = [f"{f.split('_')[0]}·{STAT_TICK[f.split('_')[1]]}"
               for f in features]
     fig, axes = plt.subplots(1, 2, figsize=(7.0, 7.0),
-                             gridspec_kw={"width_ratios": [4, 3],
+                             gridspec_kw={"width_ratios": [4, 2],
                                           "wspace": 0.14})
     v0 = float(np.abs(pcaL).max())
     v1 = float(np.abs(faL).max())
@@ -520,14 +543,14 @@ def fig_loadings(pca_std: dict, fa: dict, features: list[str]) -> None:
     axes[1].set_yticklabels([])
     axes[0].set_xticks(range(4))
     axes[0].set_xticklabels(["PC1", "PC2", "PC3", "PC4"], fontsize=8)
-    axes[1].set_xticks(range(3))
-    axes[1].set_xticklabels(["F1", "F2", "F3"], fontsize=8)
+    axes[1].set_xticks(range(2))
+    axes[1].set_xticklabels(["F1", "F2"], fontsize=8)
     for ax in axes:
         for b in _row_bounds(features):
             ax.axhline(b - 0.5, color="k", lw=0.6)
         ax.grid(False)
     axes[0].set_title("Нагрузки PCA", fontsize=9.5)
-    axes[1].set_title("Нагрузки FA (3 фактора)", fontsize=9.5)
+    axes[1].set_title("Нагрузки FA (2 фактора)", fontsize=9.5)
     cb0 = fig.colorbar(im0, ax=axes[0], orientation="horizontal",
                        fraction=0.05, pad=0.09)
     cb0.set_label("Нагрузка PC (своя шкала)", fontsize=7.5)
@@ -538,73 +561,33 @@ def fig_loadings(pca_std: dict, fa: dict, features: list[str]) -> None:
     cb1.set_label("Нагрузка FA (своя шкала)", fontsize=7.5)
     cb1.ax.tick_params(labelsize=6.5)
     cb1.set_ticks([-1.0, -0.5, 0.0, 0.5, 1.0])
-    fig.savefig(FIG_DIR / "fig6_loadings.pdf", bbox_inches="tight")
+    fig.savefig(FIG_DIR / "fig2_loadings.pdf", bbox_inches="tight")
     plt.close(fig)
 
 
 def fig_factor_analysis(fa: dict, features: list[str]) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.2),
-                             gridspec_kw={"width_ratios": [2.1, 1]})
+    """Шумовая дисперсия признаков при 2, 3 и 5 факторах."""
+    fig, ax = plt.subplots(figsize=(6.9, 3.2))
     labels = [f"{f.split('_')[0]}·{STAT_TICK[f.split('_')[1]]}"
               for f in features]
     x = np.arange(len(labels))
     width = 0.27
     for i, k in enumerate(FA_COMPONENTS):
-        axes[0].bar(x + (i - 1) * width, fa[k]["noise"], width=width,
-                    label=f"{k} фактора", color=CLUSTER_COLORS[i])
-    axes[0].set_xticks(x)
-    axes[0].set_xticklabels(labels, rotation=90, fontsize=6.0)
-    axes[0].set_ylabel("Шумовая дисперсия")
-    axes[0].set_ylim(0, 1.05)
-    axes[0].legend(fontsize=7, loc="upper left")
-    axes[0].tick_params(labelsize=7)
-
-    ks = FA_COMPONENTS
-    axes[1].plot(ks, [fa[k]["ll_train"] for k in ks], marker="o",
-                 label="обучение", color="#1f77b4")
-    axes[1].plot(ks, [fa[k]["ll_test"] for k in ks], marker="s",
-                 label="тест (хроно)", color="#c44e52")
-    axes[1].plot(ks, [fa[k]["ll_test_blocked"] for k in ks], marker="^",
-                 label="тест (блоки)", color="#55a868")
-    axes[1].set_xlabel("Число факторов")
-    axes[1].set_ylabel("Среднее лог-правдоподобие")
-    axes[1].set_xticks(ks)
-    axes[1].legend(fontsize=6.6)
-    axes[1].tick_params(labelsize=8)
+        ax.bar(x + (i - 1) * width, fa[k]["noise"], width=width,
+               label=f"{k} фактора", color=CLUSTER_COLORS[i])
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=90, fontsize=6.0)
+    ax.set_ylabel("Шумовая дисперсия")
+    ax.set_ylim(0, 1.05)
+    ax.legend(fontsize=7, loc="upper left", ncol=3)
+    ax.tick_params(labelsize=7)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig7_fa.pdf")
-    plt.close(fig)
-
-
-def fig_k_selection(km: dict, ag: dict, best_k: int) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.0))
-    ks = [r["k"] for r in km["rows"]]
-    axes[0].plot(ks, [r["silhouette"] for r in km["rows"]], marker="o",
-                 label="KMeans", color="#1f77b4")
-    axes[0].plot(ks, [r["silhouette"] for r in ag["rows"]], marker="s",
-                 label="Ward", color="#ff7f0e")
-    axes[0].set_xlabel("Число групп $k$")
-    axes[0].set_ylabel("Коэффициент силуэта")
-    axes[0].legend(fontsize=7.5)
-    for rows, c, lab in ((km["rows"], "#1f77b4", "KMeans"),
-                         (ag["rows"], "#ff7f0e", "Ward")):
-        axes[1].errorbar([r["k"] for r in rows], [r["stab_mean"] for r in rows],
-                         yerr=[r["stab_std"] for r in rows], marker="o",
-                         capsize=2.5, color=c, label=lab, lw=1.2)
-    axes[1].set_xlabel("Число групп $k$")
-    axes[1].set_ylabel("Устойчивость, ARI")
-    axes[1].set_ylim(0, 1.05)
-    axes[1].legend(fontsize=7.5)
-    for ax in axes:
-        ax.axvline(best_k, color="k", ls=":", lw=0.9)
-        ax.set_xticks(ks)
-        ax.tick_params(labelsize=8)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig8_k_selection.pdf")
+    fig.savefig(FIG_DIR / "fig3_fa.pdf")
     plt.close(fig)
 
 
 def fig_kdist(db: dict) -> None:
+    """Кривая расстояний до k-го соседа и выбранный радиус."""
     d = db["kdist"]
     fig, ax = plt.subplots(figsize=(4.9, 3.3))
     ax.plot(np.arange(1, len(d) + 1), d, color="#1f4e79", lw=1.2)
@@ -617,37 +600,12 @@ def fig_kdist(db: dict) -> None:
     ax.legend(fontsize=7.5)
     ax.tick_params(labelsize=8)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig9_kdist.pdf")
-    plt.close(fig)
-
-
-def fig_dendrogram(Z4: np.ndarray, best_k: int) -> None:
-    rng = np.random.default_rng(RANDOM_STATE)
-    sub = rng.choice(len(Z4), size=80, replace=False)
-    Zs = linkage(Z4[sub], method="ward")
-    fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.3),
-                             gridspec_kw={"width_ratios": [1.35, 1]})
-    dendrogram(Zs, ax=axes[0], no_labels=True, color_threshold=0,
-               above_threshold_color="#1f4e79")
-    axes[0].set_xlabel("Наблюдения (80 циклов)")
-    axes[0].set_ylabel("Расстояние объединения")
-    axes[0].tick_params(labelsize=7)
-
-    full = linkage(Z4, method="ward")
-    dist = full[-60:, 2]
-    kk = np.arange(len(Z4) - 59, len(Z4) + 1)
-    axes[1].plot(kk, dist, marker="o", ms=2.6, color="#1f4e79", lw=1.0)
-    axes[1].set_xlabel("Номер шага слияния")
-    axes[1].set_ylabel("Расстояние объединения")
-    axes[1].tick_params(labelsize=8)
-    fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig10_dendrogram.pdf")
+    fig.savefig(FIG_DIR / "fig4_kdist.pdf")
     plt.close(fig)
 
 
 def _scatter_clusters(ax, Z2, lab, title, sizes=None):
-    uniq = sorted(set(lab))
-    for j, c in enumerate(uniq):
+    for j, c in enumerate(sorted(set(lab))):
         m = lab == c
         if c == -1:
             ax.scatter(Z2[m, 0], Z2[m, 1], s=5, c=NOISE_COLOR, marker="x",
@@ -664,6 +622,7 @@ def _scatter_clusters(ax, Z2, lab, title, sizes=None):
 
 def fig_clusters(Z2: np.ndarray, lab_km: np.ndarray, lab_ag: np.ndarray,
                  lab_db: np.ndarray, k: int, eps: float) -> None:
+    """Разбиения KMeans, Ward и DBSCAN в плоскости PC1--PC2."""
     fig, axes = plt.subplots(1, 3, figsize=(7.0, 2.8), sharex=True, sharey=True)
     _scatter_clusters(axes[0], Z2, lab_km, f"KMeans, k = {k}")
     _scatter_clusters(axes[1], Z2, lab_ag, f"Ward, k = {k}")
@@ -672,12 +631,13 @@ def fig_clusters(Z2: np.ndarray, lab_km: np.ndarray, lab_ag: np.ndarray,
     for ax in axes:
         ax.legend(fontsize=6, loc="best", markerscale=1.6, framealpha=0.9)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig11_clusters.pdf")
+    fig.savefig(FIG_DIR / "fig5_clusters.pdf")
     plt.close(fig)
 
 
 def fig_label_plane(Z2: np.ndarray, lab_km: np.ndarray, lab_db: np.ndarray,
                     valve: np.ndarray, accum: np.ndarray) -> None:
+    """Кластеры и метки клапана/гидроаккумулятора в плоскости PC1--PC2."""
     fig, axes = plt.subplots(2, 2, figsize=(6.9, 5.4), sharex=True, sharey=True)
     _scatter_clusters(axes[0, 0], Z2, lab_km, "KMeans")
     _scatter_clusters(axes[0, 1], Z2, lab_db, "DBSCAN")
@@ -697,64 +657,58 @@ def fig_label_plane(Z2: np.ndarray, lab_km: np.ndarray, lab_db: np.ndarray,
     for ax in (axes[0, 0], axes[0, 1]):
         ax.legend(fontsize=6, loc="best", markerscale=1.6, framealpha=0.9)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig12_label_plane.pdf")
+    fig.savefig(FIG_DIR / "fig6_label_plane.pdf")
     plt.close(fig)
 
 
-def fig_crosstab(cool: dict, valve: dict, accum: dict) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(7.0, 3.0), sharey=True)
-    for j, (ax, ct, names, title) in enumerate((
-            (axes[0], cool, COOLER_NAMES, "Охладитель, %"),
-            (axes[1], valve, VALVE_NAMES, "Клапан, %"),
-            (axes[2], accum, ACCUM_NAMES, "Гидроаккумулятор, бар"))):
-        counts = np.array(ct["counts"], dtype=float)
-        share = counts / counts.sum(axis=1, keepdims=True)
-        im = ax.imshow(share, cmap="Blues", vmin=0, vmax=1, aspect="auto")
-        ax.set_xticks(range(len(ct["cols"])))
-        ax.set_xticklabels(ct["cols"], fontsize=7)
-        ax.set_yticks(range(len(ct["rows"])))
-        if j == 0:
-            ax.set_yticklabels([f"группа {r + 1}" for r in ct["rows"]],
-                               fontsize=7)
-        for i in range(share.shape[0]):
-            for k in range(share.shape[1]):
-                v = share[i, k]
-                ax.text(k, i, f"{int(counts[i, k])}", ha="center", va="center",
-                        fontsize=6.5, color="w" if v > 0.55 else "k")
-        ax.set_title(title, fontsize=8.5)
-        ax.set_xlabel("Уровень состояния", fontsize=8)
-        ax.grid(False)
-    fig.subplots_adjust(wspace=0.08)
-    fig.colorbar(im, ax=axes, fraction=0.025, pad=0.02,
-                 label="Доля строки")
-    fig.savefig(FIG_DIR / "fig13_crosstab.pdf", bbox_inches="tight")
-    plt.close(fig)
-
-
-def fig_sensitivity(sens: list[dict]) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.2),
-                             gridspec_kw={"width_ratios": [1, 1.5]})
-    names = [s["name"] for s in sens]
-    x = np.arange(len(names))
-    axes[0].bar(x, [s["silhouette"] for s in sens], color="#4c72b0", width=0.6)
-    axes[0].set_xticks(x)
-    axes[0].set_xticklabels(names, rotation=25, ha="right", fontsize=7)
-    axes[0].set_ylabel("Коэффициент силуэта")
-    w = 0.27
-    for i, key, lab, c in ((0, "ari_cooler", "охладитель", "#1f77b4"),
-                           (1, "ari_valve", "клапан", "#ff7f0e"),
-                           (2, "ari_accum", "аккумулятор", "#2ca02c")):
-        axes[1].bar(x + (i - 1) * w, [s[key] if s[key] is not None else 0
-                                      for s in sens], width=w, color=c,
-                    label=lab)
-    axes[1].set_xticks(x)
-    axes[1].set_xticklabels(names, rotation=25, ha="right", fontsize=7)
-    axes[1].set_ylabel("ARI с состоянием узла")
-    axes[1].legend(fontsize=7)
+def fig_drift(cycles: np.ndarray, ts1: np.ndarray, cooler: np.ndarray,
+              scores: np.ndarray) -> None:
+    """TS1 и счёт PC1 вдоль кампании; цвет — состояние охладителя."""
+    fig, axes = plt.subplots(2, 1, figsize=(6.7, 4.8), sharex=True)
+    axes[0].scatter(cycles, ts1, s=3, c=[COOLER_COLORS[v] for v in cooler])
+    axes[0].set_ylabel("TS1, среднее за цикл, °C")
+    handles = [Line2D([], [], marker="o", ls="", color=COOLER_COLORS[v],
+                      label=f"{v} % ({COOLER_NAMES[v]})")
+               for v in (3, 20, 100)]
+    axes[0].legend(handles=handles, fontsize=7.2, loc="upper right")
+    axes[1].scatter(cycles, scores[:, 0], s=3,
+                    c=[COOLER_COLORS[v] for v in cooler])
+    axes[1].set_ylabel("PC1 (стандартизация)")
+    axes[1].set_xlabel("Номер цикла")
     for ax in axes:
-        ax.tick_params(labelsize=8)
+        ax.grid(alpha=0.25)
     fig.tight_layout()
-    fig.savefig(FIG_DIR / "fig14_sensitivity.pdf")
+    fig.savefig(FIG_DIR / "fig7_drift.pdf")
+    plt.close(fig)
+
+
+def fig_cooler(plot: list[dict]) -> None:
+    """Подгруппы охладителя: KMeans (сверху) и клапан (снизу)."""
+    fig, axes = plt.subplots(2, 3, figsize=(7.0, 4.6))
+    for j, p in enumerate(plot):
+        Z = p["Z"]
+        ax = axes[0, j]
+        for c in sorted(set(p["km"].tolist())):
+            m = p["km"] == c
+            ax.scatter(Z[m, 0], Z[m, 1], s=4, lw=0,
+                       c=CLUSTER_COLORS[c % len(CLUSTER_COLORS)],
+                       label=f"группа {c + 1}")
+        ax.set_title(f"{p['level']} %, KMeans, $k$ = {p['k']}", fontsize=8.5)
+        ax.legend(fontsize=5.8, loc="best", markerscale=1.8, framealpha=0.9)
+        ax = axes[1, j]
+        for v in sorted(np.unique(p["valve"]).tolist()):
+            m = p["valve"] == v
+            ax.scatter(Z[m, 0], Z[m, 1], s=4, lw=0,
+                       c=VALVE_COLORS[v], label=f"{v}")
+        ax.set_title(f"{p['level']} %, клапан", fontsize=8.5)
+        ax.legend(fontsize=5.8, loc="best", markerscale=1.8, framealpha=0.9,
+                  title="%", title_fontsize=5.8)
+        for ax in (axes[0, j], axes[1, j]):
+            ax.set_xlabel("PC1", fontsize=8)
+            ax.set_ylabel("PC2", fontsize=8)
+            ax.tick_params(labelsize=7)
+    fig.tight_layout()
+    fig.savefig(FIG_DIR / "fig8_cooler.pdf")
     plt.close(fig)
 
 
@@ -873,27 +827,7 @@ def make_tables(r: dict) -> None:
     lines += [r"\end{tabular}", r"\end{table}"]
     _table("tab_labels.tex", lines)
 
-    # --- 4. Спектр PCA -----------------------------------------------------
-    lines = [
-        r"\begin{table}[H]", r"\centering", r"\small",
-        r"\caption{Доли объяснённой дисперсии PCA при стандартизации и "
-        r"только центрировании}\label{tab:pca}",
-        r"\begin{tabular}{crrrr}", r"\toprule",
-        r"$k$ & \multicolumn{2}{c}{Стандартизация} & "
-        r"\multicolumn{2}{c}{Центрирование} \\",
-        r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}",
-        r" & EVR & Накопл. & EVR & Накопл. \\", r"\midrule",
-    ]
-    for i in range(N_PCA_MAX):
-        lines.append(
-            f"{i + 1} & {fmt(pca['standard']['evr'][i], 4)} & "
-            f"{fmt(pca['standard']['cum'][i], 4)} & "
-            f"{fmt(pca['centered']['evr'][i], 4)} & "
-            f"{fmt(pca['centered']['cum'][i], 4)} \\\\")
-    lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
-    _table("tab_pca.tex", lines)
-
-    # --- 5. Ошибка восстановления -----------------------------------------
+    # --- 4. Ошибка восстановления -----------------------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\footnotesize",
         r"\caption{Ошибка восстановления PCA на отложенных циклах: RMSE в "
@@ -917,7 +851,7 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
     _table("tab_recon.tex", lines)
 
-    # --- 6. Факторный анализ ----------------------------------------------
+    # --- 5. Факторный анализ ----------------------------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
         r"\caption{Факторный анализ: правдоподобие и остаточная структура}"
@@ -937,7 +871,7 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
     _table("tab_fa.tex", lines)
 
-    # --- 7. Перебор k ------------------------------------------------------
+    # --- 6. Перебор k ------------------------------------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\scriptsize",
         r"\caption{Перебор числа групп: размеры (по убыванию), силуэт, "
@@ -954,13 +888,13 @@ def make_tables(r: dict) -> None:
         lines.append(
             f"{rk['k']} & {_sizes(rk['sizes'])} & {fmt(rk['silhouette'], 3)} & "
             f"{fmt(rk['db'], 3)} & {fmt(rk['stab_mean'], 3)} & "
-            f"{fmt(rk['ari_cooler'], 3)} & {_sizes(ra['sizes'])} & "
+            f"{fmt(rk['ari']['cooler'], 3)} & {_sizes(ra['sizes'])} & "
             f"{fmt(ra['silhouette'], 3)} & {fmt(ra['db'], 3)} & "
-            f"{fmt(ra['stab_mean'], 3)} & {fmt(ra['ari_cooler'], 3)} \\\\")
+            f"{fmt(ra['stab_mean'], 3)} & {fmt(ra['ari']['cooler'], 3)} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
     _table("tab_ksweep.tex", lines)
 
-    # --- 8. Сетка eps для DBSCAN ------------------------------------------
+    # --- 7. Сетка eps для DBSCAN ------------------------------------------
     ms = cl["dbscan"]["min_samples"]
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
@@ -984,35 +918,30 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     _table("tab_dbscan.tex", lines)
 
-    # --- 9. Итоговое сравнение трёх алгоритмов -----------------------------
+    # --- 8. Итоговое сравнение трёх алгоритмов -----------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\footnotesize",
         r"\caption{Сравнение трёх алгоритмов на одной подвыборке "
         r"1~200 циклов и четырёх PCA-координатах}\label{tab:clust}",
         r"\resizebox{\textwidth}{!}{%",
-        r"\begin{tabular}{lcrrrrrrr}", r"\toprule",
-        r"Алгоритм & Групп & Размеры групп & Силуэт & Д.--Б. & Шум, \% & "
-        r"ARI охл. & ARI клап. & ARI акк. \\", r"\midrule",
+        r"\begin{tabular}{lcrrrr}", r"\toprule",
+        r"Алгоритм & Групп & Размеры групп & Силуэт & Д.--Б. & Шум, \% \\",
+        r"\midrule",
     ]
     rows = [("KMeans", km), ("Ward", fin["agglomerative"]),
             ("DBSCAN", fin["dbscan"])]
     for name, v in rows:
         prof = v["profile"]
         sizes = "/".join(str(p["size"]) for p in prof)
-        stab = v.get("stab")
-        stab_txt = fmt(stab[0], 2) if isinstance(stab, (list, tuple)) else "---"
         lines.append(
             f"{name} & {len(prof)} & {sizes} & "
             f"{fmt(v['quality']['silhouette'], 3)} & "
             f"{fmt(v['quality']['db'], 3)} & "
-            f"{fmt(100 * v.get('noise', 0.0), 1)} & "
-            f"{fmt(v['match']['cooler']['ari'], 3)} & "
-            f"{fmt(v['match']['valve']['ari'], 3)} & "
-            f"{fmt(v['match']['accum']['ari'], 3)} \\\\")
+            f"{fmt(100 * v.get('noise', 0.0), 1)} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
     _table("tab_clust.tex", lines)
 
-    # --- 10. Согласие с метками -------------------------------------------
+    # --- 9. Согласие с метками -------------------------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
         r"\caption{Согласие найденных групп с состояниями узлов: ARI / NMI "
@@ -1030,7 +959,7 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     _table("tab_match.tex", lines)
 
-    # --- 11. Дрейф по третям ----------------------------------------------
+    # --- 10. Дрейф по третям ----------------------------------------------
     fm = dr["feature_means"]
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
@@ -1063,7 +992,7 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     _table("tab_drift.tex", lines)
 
-    # --- 12. Чувствительность к масштабу ----------------------------------
+    # --- 11. Чувствительность к масштабу ----------------------------------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
         r"\caption{Чувствительность KMeans ($k = 3$) к выбору координат и "
@@ -1080,59 +1009,58 @@ def make_tables(r: dict) -> None:
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     _table("tab_sensitivity.tex", lines)
 
-    # --- 13. Профили групп -------------------------------------------------
+    # --- 12. Качество разбиений внутри подгрупп охладителя ----------------
+    cs = r["cooler_subgroups"]
     lines = [
         r"\begin{table}[H]", r"\centering", r"\scriptsize",
-        r"\caption{Профили итоговых групп: размер, положение во времени и "
-        r"состав по охладителю}\label{tab:profile}",
+        r"\caption{Кластеризация внутри уровней охладителя: качество "
+        r"KMeans, Ward и DBSCAN}\label{tab:cooler-quality}",
         r"\resizebox{\textwidth}{!}{%",
-        r"\begin{tabular}{llrrrrrrr}", r"\toprule",
-        r"Алгоритм & Группа & $n$ & Циклы & Медиана & "
-        r"Неустан., \% & Охл. 3, \% & Охл. 20, \% & Охл. 100, \% \\",
+        r"\begin{tabular}{crrrrrrrrrr}", r"\toprule",
+        r"Охл., \% & $n$ & $k$ & Размеры & Силуэт & Д.--Б. & Устойч. & "
+        r"Силуэт Ward & Групп DBSCAN & Шум, \% & Силуэт DBSCAN \\",
         r"\midrule",
     ]
-    for alg, title in (("kmeans", "KMeans"), ("agglomerative", "Ward"),
-                       ("dbscan", "DBSCAN")):
-        for p in fin[alg]["profile"]:
-            lines.append(
-                f"{title} & {p['cluster'] + 1} & {p['size']} & "
-                f"{p['cycle_min']}--{p['cycle_max']} & {p['cycle_med']} & "
-                f"{fmt(100 * p['stable'], 1)} & "
-                f"{fmt(100 * p['cooler']['3'], 1)} & "
-                f"{fmt(100 * p['cooler']['20'], 1)} & "
-                f"{fmt(100 * p['cooler']['100'], 1)} \\\\")
-        if alg != "dbscan":
-            lines.append(r"\midrule")
+    for row in cs["rows"]:
+        db = row["dbscan"]
+        lines.append(
+            f"{row['level']} & {row['n']} & {row['k']} & "
+            f"{_sizes(row['sizes'])} & {fmt(row['silhouette'], 3)} & "
+            f"{fmt(row['db'], 3)} & {fmt(row['stab_mean'], 3)} & "
+            f"{fmt(row['ward_silhouette'], 3)} & {db['n_clusters']} & "
+            f"{fmt(100 * db['noise'], 1)} & {fmt(db['silhouette'], 3)} \\\\")
     lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
-    _table("tab_profile.tex", lines)
+    _table("tab_cooler_quality.tex", lines)
 
-    # --- 14. Сопряжённость (приложение) -----------------------------------
-    ct = cl["ct_kmeans"]
+    # --- 13. Согласие с клапаном и гидроаккумулятором в подгруппах --------
     lines = [
         r"\begin{table}[H]", r"\centering", r"\small",
-        r"\caption{Матрицы сопряжённости групп KMeans и состояний узлов "
-        r"(число циклов подвыборки)}\label{tab:crosstab}",
+        r"\caption{Согласие KMeans внутри подгруппы охладителя с клапаном и "
+        r"гидроаккумулятором: локальное разбиение, глобальный KMeans и "
+        r"нулевой уровень}\label{tab:cooler-states}",
+        r"\resizebox{\textwidth}{!}{%",
+        r"\begin{tabular}{crrrrrr}", r"\toprule",
+        r" & \multicolumn{3}{c}{Клапан} & "
+        r"\multicolumn{3}{c}{Гидроаккумулятор} \\",
+        r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}",
+        r"Охл., \% & Лок. & Глоб. & $q_{95}$ & Лок. & Глоб. & $q_{95}$ \\",
+        r"\midrule",
     ]
-    for j, (key, title) in enumerate((("cooler", "Охладитель, \\%"),
-                                      ("valve", "Клапан, \\%"),
-                                      ("accum", "Гидроаккумулятор, бар"))):
-        block = ct[key]
-        if j:
-            lines.append(r"\par\medskip")
-        lines.append(r"\begin{center}\textit{" + title + r"}\end{center}")
-        lines.append(r"\begin{tabular}{l" + "r" * len(block["cols"]) + "r}")
-        lines.append(r"\toprule")
-        lines.append("Группа & " + " & ".join(str(c) for c in block["cols"])
-                     + r" & Всего \\")
-        lines.append(r"\midrule")
-        for i, row in enumerate(block["counts"]):
-            cells = " & ".join(str(v) for v in row)
-            lines.append(f"{block['rows'][i] + 1} & {cells} & "
-                         f"{sum(row)} \\\\")
-        lines.append(r"\bottomrule")
-        lines.append(r"\end{tabular}")
-    lines.append(r"\end{table}")
-    _table("tab_crosstab.tex", lines)
+    for row in cs["rows"]:
+        av, aa = row["ari"]["valve"], row["ari"]["accum"]
+        lines.append(
+            f"{row['level']} & {fmt(av['local'], 3)} & "
+            f"{fmt(av['global'], 3)} & {fmt(av['q95'], 3)} & "
+            f"{fmt(aa['local'], 3)} & {fmt(aa['global'], 3)} & "
+            f"{fmt(aa['q95'], 3)} \\\\")
+    lines += [
+        r"\bottomrule", r"\end{tabular}}",
+        r"\par\smallskip{\scriptsize Лок.~--- KMeans внутри подгруппы; "
+        r"глоб.~--- глобальный KMeans, ограниченный теми же циклами; "
+        r"$q_{95}$~--- 95-й процентиль ARI при случайной перестановке метки.}",
+        r"\end{table}",
+    ]
+    _table("tab_cooler_states.tex", lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1163,8 +1091,7 @@ def make_macros(r: dict) -> None:
 
     n_fig = len(list(FIG_DIR.glob("*.pdf")))
     n_tab = len([p for p in TAB_DIR.glob("*.tex") if p.name != "macros.tex"])
-    m = [("NSrc", "11"), ("NApp", "2"), ("NFig", str(n_fig)),
-         ("NTab", str(n_tab))]
+    m = [("NSrc", "11"), ("NFig", str(n_fig)), ("NTab", str(n_tab))]
     m += [
         ("DataCycles", str(a["n_cycles"])),
         ("DataChannels", str(a["n_channels"])),
@@ -1214,9 +1141,8 @@ def make_macros(r: dict) -> None:
         ("PcaRelStdTen", fmt(pca["standard"]["rrmse"][9], 3)),
         ("PcaRmseCentTwo", _num(pca["centered"]["rmse"][1])),
         ("PcaRelCentTwo", fmt(pca["centered"]["rrmse"][1], 3)),
-        ("PcaRelCentTen", fmt(pca["centered"]["rrmse"][9], 3)),
-        ("PcaRelStdTwoBlocked", fmt(pca["standard_blocked"]["rrmse"][1], 3)),
         ("PcaRelCentTwoBlocked", fmt(pca["centered_blocked"]["rrmse"][1], 3)),
+        ("PcaRelStdTwoBlocked", fmt(pca["standard_blocked"]["rrmse"][1], 3)),
         ("PcaClusterShare", fmt(pca["cluster_share"], 4)),
         ("PcaPcOneCorr", fmt(pca["pc1_corr"], 3)),
     ]
@@ -1236,6 +1162,7 @@ def make_macros(r: dict) -> None:
     kmrow = {row["k"]: row for row in cl["kmeans"]["rows"]}
     m += [
         ("ClustN", str(cl["n_obj"])),
+        ("NPerm", str(N_PERMUTATIONS)),
         ("ClustShareOfAll", fmt(100 * cl["n_obj"] / r["n_cycles"], 1)),
         ("ClustPcs", str(cl["n_pcs"])),
         ("ClustShare", fmt(cl["pca_share"], 4)),
@@ -1270,7 +1197,7 @@ def make_macros(r: dict) -> None:
         ("WardAriAccum", fmt(ag["match"]["accum"]["ari"], 3)),
         ("WardAriPump", fmt(ag["match"]["pump"]["ari"], 3)),
         ("KFourSil", fmt(kmrow[4]["silhouette"], 3)),
-        ("KFourAriCooler", fmt(kmrow[4]["ari_cooler"], 3)),
+        ("KFourAriCooler", fmt(kmrow[4]["ari"]["cooler"], 3)),
         ("KFiveSil", fmt(kmrow[5]["silhouette"], 3)),
         ("KSixSil", fmt(kmrow[6]["silhouette"], 3)),
         ("KSixSizeMin", str(min(kmrow[6]["sizes"]))),
@@ -1353,8 +1280,7 @@ def make_macros(r: dict) -> None:
         ("DriftValveEach",
          fmt(100 * dr["label_share"]["valve"][0][0], 1)),
         ("DriftValveOptimal",
-         fmt(100 * dr["label_share"]["valve"][0][3], 1)),
-        ("DriftCoolerHundredLate",
+         fmt(100 * dr["label_share"]["valve"][0][3], 1)),        ("DriftCoolerHundredLate",
          fmt(100 * dr["label_share"]["cooler"][2][2], 1)),
     ]
     for j in range(3):
@@ -1364,6 +1290,11 @@ def make_macros(r: dict) -> None:
     for i, part in enumerate(("Early", "Mid", "Late")):
         m.append((f"DriftAccumNinety{part}",
                   fmt(100 * dr["label_share"]["accum"][i][0], 1)))
+    for i, part in enumerate(("Early", "Mid", "Late")):
+        m += [(f"ValveEach{part}",
+               fmt(100 * dr["label_share"]["valve"][i][0], 1)),
+              (f"ValveOptimal{part}",
+               fmt(100 * dr["label_share"]["valve"][i][3], 1))]
 
     # нагрузки, на которые есть ссылки в тексте
     feat = r["features_used"]
@@ -1390,17 +1321,18 @@ def make_macros(r: dict) -> None:
         ("PcaLoad2Ts1", fmt(_ld(Ls, "TS1_mean", 1), 2)),
         ("PcaLoad2Vs1Std", fmt(_ld(Ls, "VS1_std", 1), 2)),
         ("PcaCentLoadEps1", fmt(_ld(Lc, "EPS1_mean", 0), 3)),
-        ("FaLoadTs1", fmt(_ld(fa3, "TS1_mean", 0), 2)),
-        ("FaLoadEps1Min", fmt(_ld(fa3, "EPS1_min", 0), 2)),
-        ("FaLoadEps1Max", fmt(_ld(fa3, "EPS1_max", 0), 2)),
+        ("FaLoadTs1", fmt(_ld(fa2, "TS1_mean", 0), 2)),
+        ("FaLoadEps1Min", fmt(_ld(fa2, "EPS1_min", 0), 2)),
+        ("FaLoadEps1Max", fmt(_ld(fa2, "EPS1_max", 0), 2)),
         ("FaLoad2Eps1", fmt(_ld(fa2, "EPS1_mean", 1), 2)),
         ("FaLoad2Ps1", fmt(_ld(fa2, "PS1_mean", 1), 2)),
         ("FaLoad2Ps2", fmt(_ld(fa2, "PS2_mean", 1), 2)),
         ("FaLoad2Fs1", fmt(_ld(fa2, "FS1_mean", 1), 2)),
-        ("FaNoiseTs1Std", fmt(nz3[feat.index("TS1_std")], 2)),
-        ("FaNoisePs3Max", fmt(nz3[feat.index("PS3_max")], 2)),
-        ("FaNoiseFs1Max", fmt(nz3[feat.index("FS1_max")], 2)),
-        ("FaNoiseVs1Std", fmt(nz3[feat.index("VS1_std")], 2)),
+        ("FaNoiseTs1Std", fmt(nz2[feat.index("TS1_std")], 2)),
+        ("FaNoisePs2Max", fmt(nz2[feat.index("PS2_max")], 2)),
+        ("FaNoisePs3Max", fmt(nz2[feat.index("PS3_max")], 2)),
+        ("FaNoiseFs1Max", fmt(nz2[feat.index("FS1_max")], 2)),
+        ("FaNoiseVs1Std", fmt(nz2[feat.index("VS1_std")], 2)),
         ("DbAriPump", fmt(db["match"]["pump"]["ari"], 3)),
         ("KmNmiCooler", fmt(km["match"]["cooler"]["nmi"], 3)),
         ("WardNmiCooler", fmt(ag["match"]["cooler"]["nmi"], 3)),
@@ -1408,6 +1340,9 @@ def make_macros(r: dict) -> None:
         ("NmiValveMax", fmt(max(fin[a]["match"]["valve"]["nmi"]
                                for a in ("kmeans", "agglomerative",
                                          "dbscan")), 3)),
+        ("NodeAriMax", fmt(max(fin[a]["match"][k]["ari"]
+                              for a in ("kmeans", "agglomerative", "dbscan")
+                              for k in ("valve", "pump", "accum")), 3)),
         ("DbNoiseSmall", fmt(100 * cl["dbscan"]["rows"][0]["noise"], 1)),
     ]
 
@@ -1417,12 +1352,76 @@ def make_macros(r: dict) -> None:
         m += [(f"SensSil{name}", fmt(s["silhouette"], 3)),
               (f"SensAriCooler{name}", fmt(s["ari_cooler"], 3))]
 
+    # --- подгруппы охладителя ---------------------------------------------
+    cs = r["cooler_subgroups"]
+    for row in cs["rows"]:
+        suf = LEVEL_SUFFIX[row["level"]]
+        d = row["dbscan"]
+        av, aa = row["ari"]["valve"], row["ari"]["accum"]
+        m += [
+            (f"Sub{suf}N", str(row["n"])),
+            (f"Sub{suf}K", str(row["k"])),
+            (f"Sub{suf}Sizes", _sizes(row["sizes"])),
+            (f"Sub{suf}Sil", fmt(row["silhouette"], 3)),
+            (f"Sub{suf}Db", fmt(row["db"], 3)),
+            (f"Sub{suf}Stab", fmt(row["stab_mean"], 2)),
+            (f"Sub{suf}WardSil", fmt(row["ward_silhouette"], 3)),
+            (f"Sub{suf}DbN", str(d["n_clusters"])),
+            (f"Sub{suf}DbNoise", fmt(100 * d["noise"], 1)),
+            (f"Sub{suf}DbSil", fmt(d["silhouette"], 3)),
+            (f"Sub{suf}Share", fmt(100 * row["pca_share"], 1)),
+            (f"Sub{suf}ValveLocal", fmt(av["local"], 3)),
+            (f"Sub{suf}ValveGlobal", fmt(av["global"], 3)),
+            (f"Sub{suf}ValveQ", fmt(av["q95"], 3)),
+            (f"Sub{suf}AccumLocal", fmt(aa["local"], 3)),
+            (f"Sub{suf}AccumGlobal", fmt(aa["global"], 3)),
+            (f"Sub{suf}AccumQ", fmt(aa["q95"], 3)),
+            (f"Sub{suf}Time", fmt(row["ari_time"], 3)),
+            (f"Sub{suf}ValveTime", fmt(row["label_time"]["valve"], 3)),
+            (f"Sub{suf}AccumTime", fmt(row["label_time"]["accum"], 3)),
+        ]
+
+    def _clean(vals):
+        return [v for v in vals if v is not None]
+
+    sils = _clean([row["silhouette"] for row in cs["rows"]])
+    noises = [row["dbscan"]["noise"] for row in cs["rows"]]
+    val = _clean([row["ari"]["valve"]["local"] for row in cs["rows"]])
+    acc = _clean([row["ari"]["accum"]["local"] for row in cs["rows"]])
+    vq = _clean([row["ari"]["valve"]["q95"] for row in cs["rows"]])
+    aq = _clean([row["ari"]["accum"]["q95"] for row in cs["rows"]])
+    m += [
+        ("SubCount", str(len(cs["rows"]))),
+        ("CoolerLevels", ", ".join(str(v) for v in cs["levels"])),
+        ("SubSilMin", fmt(min(sils), 3) if sils else "---"),
+        ("SubSilMax", fmt(max(sils), 3) if sils else "---"),
+        ("SubNoiseMin", fmt(100 * min(noises), 1)),
+        ("SubNoiseMax", fmt(100 * max(noises), 1)),
+        ("SubValveMax", fmt(max(val), 3) if val else "---"),
+        ("SubAccumMax", fmt(max(acc), 3) if acc else "---"),
+        ("SubValveQMax", fmt(max(vq), 3) if vq else "---"),
+        ("SubAccumQMax", fmt(max(aq), 3) if aq else "---"),
+    ]
+
+    pr = cs.get("pcs_robustness", [])
+    if pr:
+        pk = [x["k"] for x in pr]
+        pstab = [x["stab"] for x in pr]
+        pv = _clean([x["valve"] for x in pr])
+        pa = _clean([x["accum"] for x in pr])
+        m += [
+            ("SubPcsKMin", str(min(pk))),
+            ("SubPcsKMax", str(max(pk))),
+            ("SubPcsStabMin", fmt(min(pstab), 2)),
+            ("SubPcsValveMin", fmt(min(pv), 3) if pv else "---"),
+            ("SubPcsValveMax", fmt(max(pv), 3) if pv else "---"),
+            ("SubPcsAccumMin", fmt(min(pa), 3) if pa else "---"),
+            ("SubPcsAccumMax", fmt(max(pa), 3) if pa else "---"),
+        ]
+
     lines = ["% Автоматически сгенерировано src/modeling.py; не редактировать.",
              ""]
     for name, value in m:
-        # В имени команды LaTeX допускаются только буквы: цифра завершает
-        # имя (\HighFlagPs1 читается как \HighFlagPs и текст «1»). Поэтому
-        # цифры в именах макросов заменяются словами.
         lines.append(f"\\newcommand{{\\{_macro_name(name)}}}{{{value}}}")
     (TAB_DIR / "macros.tex").write_text("\n".join(lines) + "\n",
                                         encoding="utf-8")
@@ -1469,9 +1468,10 @@ def run_analysis() -> tuple[dict, dict]:
     Zs = scores / sd
     Z4all = Zs[:, :CLUSTER_PCS]
     idx = cluster_subsample(n, CLUSTER_MAX_OBJ, RANDOM_STATE)
+
     # Аудит «выбросов»: у средних давлений и расхода 1,5-IQR отмечает один и
     # тот же непрерывный участок кампании. Проверяем, что это не разброс,
-    # а другой рабочий режим, и что он же становится отдельной группой.
+    # а другой рабочий режим.
     ps1 = X[:, FEATURES.index("PS1_mean")]
     q1, q3 = np.percentile(ps1, [25, 75])
     hp = ps1 > q3 + 1.5 * (q3 - q1)
@@ -1497,12 +1497,12 @@ def run_analysis() -> tuple[dict, dict]:
     ag_model = AgglomerativeClustering(n_clusters=best_k, linkage="ward")
     lab_ag = ag_model.fit_predict(Z4)
 
-    db = dbscan_sweep(Z4, truth_sub, DBSCAN_MIN_SAMPLES)
+    db = dbscan_sweep(Z4, DBSCAN_MIN_SAMPLES)
     db_model = DBSCAN(eps=db["eps"], min_samples=DBSCAN_MIN_SAMPLES).fit(Z4)
     lab_db = db_model.labels_
     lab_km, map_km = _relabel_by_median(lab_km, idx, cycles)
-    lab_ag, map_ag = _relabel_by_median(lab_ag, idx, cycles)
-    lab_db, map_db = _relabel_by_median(lab_db, idx, cycles)
+    lab_ag, _ = _relabel_by_median(lab_ag, idx, cycles)
+    lab_db, _ = _relabel_by_median(lab_db, idx, cycles)
     db.update({
         "sizes": sorted(np.bincount(lab_db[lab_db != -1]).tolist(),
                         reverse=True),
@@ -1513,12 +1513,12 @@ def run_analysis() -> tuple[dict, dict]:
     db["silhouette"], db["db"] = q["silhouette"], q["db"]
     db["match"] = {k: label_match(lab_db, truth_sub[k])
                    for k in ("cooler", "valve", "pump", "accum")}
-    # чувствительность DBSCAN к min_samples при выбранном eps
     ms_noise = {}
     for ms in (5, 10, 20):
-        l = DBSCAN(eps=db["eps"], min_samples=ms).fit_predict(Z4)
-        ms_noise[str(ms)] = {"noise": float(np.mean(l == -1)),
-                        "n_clusters": int(len(set(l)) - (1 if -1 in l else 0))}
+        lab = DBSCAN(eps=db["eps"], min_samples=ms).fit_predict(Z4)
+        ms_noise[str(ms)] = {
+            "noise": float(np.mean(lab == -1)),
+            "n_clusters": int(len(set(lab)) - (1 if -1 in lab else 0))}
     db["min_samples_sensitivity"] = ms_noise
 
     final = {
@@ -1554,12 +1554,18 @@ def run_analysis() -> tuple[dict, dict]:
     final["kmeans"]["predict_all"] = np.array(
         [map_km.get(int(v), -1) for v in km_model.predict(Z4all)])
     final["kmeans"]["profile"] = cluster_profile(lab_km, idx, cycles, prof)
-    final["agglomerative"]["profile"] = cluster_profile(lab_ag, idx, cycles, prof)
+    final["agglomerative"]["profile"] = cluster_profile(lab_ag, idx, cycles,
+                                                        prof)
     final["dbscan"]["profile"] = cluster_profile(lab_db, idx, cycles, prof)
     final["dbscan"]["ct"] = {k: contingency(lab_db, truth_sub[k], levels)
                              for k, levels in (("cooler", [3, 20, 100]),
                                                ("valve", [73, 80, 90, 100]),
                                                ("accum", [90, 100, 115, 130]))}
+
+    # --- подгруппы охладителя ---------------------------------------------
+    cooler_res, cooler_plot = cooler_subgroups(
+        Xa, cycles, truth, final["kmeans"]["predict_all"], feat_names)
+    cooler_res["pcs_robustness"] = pcs_robustness(Xa, truth)
 
     # --- чувствительность к масштабу ---------------------------------------
     sc_raw = StandardScaler().fit(Xa[tr])
@@ -1666,6 +1672,7 @@ def run_analysis() -> tuple[dict, dict]:
                             ("kmeans", "agglomerative", "dbscan")},
             "ct_kmeans": final["kmeans"]["ct"],
         },
+        "cooler_subgroups": cooler_res,
         "drift": drift,
         "sensitivity": sens,
         "features_used": feat_names,
@@ -1678,11 +1685,12 @@ def run_analysis() -> tuple[dict, dict]:
         "Xdf": Xdf, "prof": prof, "cycles": cycles, "X": X,
         "Xa": Xa, "features": feat_names,
         "tr": tr, "te": te, "idx": idx, "Z4all": Z4all, "Z4": Z4,
-        "ex": load_example_cycle(), "scores": scores,
+        "scores": scores,
         "pca_std": pca_std, "pca_cent": pca_cent,
         "pca_std_bl": pca_std_bl, "pca_cent_bl": pca_cent_bl, "fa": fa,
         "lab_km": lab_km, "lab_ag": lab_ag, "lab_db": lab_db,
         "km": km, "ag": ag, "db": db, "best_k": best_k,
+        "cooler_plot": cooler_plot,
     }
     return results, ctx
 
@@ -1698,29 +1706,19 @@ def main(only_tables: bool = False) -> None:
         return
     results, ctx = run_analysis()
 
-    fig_signals(ctx["ex"])
-    fig_correlation(ctx["Xa"], ctx["features"])
-    fig_drift(ctx["cycles"], ctx["Xdf"]["TS1_mean"].to_numpy(),
-              ctx["prof"]["cooler"].to_numpy(), ctx["scores"])
     fig_spectrum(ctx["pca_std"], ctx["pca_cent"])
-    fig_reconstruction(ctx["pca_std"], ctx["pca_cent"],
-                       ctx["pca_std_bl"], ctx["pca_cent_bl"])
     fig_loadings(ctx["pca_std"], ctx["fa"], ctx["features"])
     fig_factor_analysis(ctx["fa"], ctx["features"])
-    fig_k_selection(ctx["km"], ctx["ag"], ctx["best_k"])
     fig_kdist(ctx["db"])
-    fig_dendrogram(ctx["Z4"], ctx["best_k"])
-    fig_clusters(ctx["Z4all"][ctx["idx"]][:, :2], ctx["lab_km"],
-                 ctx["lab_ag"], ctx["lab_db"], ctx["best_k"],
-                 ctx["db"]["eps"])
-    fig_label_plane(ctx["Z4all"][ctx["idx"]][:, :2], ctx["lab_km"],
-                    ctx["lab_db"],
+    Z2 = ctx["Z4all"][ctx["idx"]][:, :2]
+    fig_clusters(Z2, ctx["lab_km"], ctx["lab_ag"], ctx["lab_db"],
+                 ctx["best_k"], ctx["db"]["eps"])
+    fig_label_plane(Z2, ctx["lab_km"], ctx["lab_db"],
                     ctx["prof"]["valve"].to_numpy()[ctx["idx"]],
                     ctx["prof"]["accum"].to_numpy()[ctx["idx"]])
-    fig_crosstab(results["clustering"]["ct_kmeans"]["cooler"],
-                 results["clustering"]["ct_kmeans"]["valve"],
-                 results["clustering"]["ct_kmeans"]["accum"])
-    fig_sensitivity(results["sensitivity"])
+    fig_drift(ctx["cycles"], ctx["Xdf"]["TS1_mean"].to_numpy(),
+              ctx["prof"]["cooler"].to_numpy(), ctx["scores"])
+    fig_cooler(ctx["cooler_plot"])
 
     make_tables(results)
     make_macros(results)

@@ -1,0 +1,18 @@
+\begin{table}[H]
+\centering
+\small
+\caption{Согласие KMeans внутри подгруппы охладителя с клапаном и гидроаккумулятором: локальное разбиение, глобальный KMeans и нулевой уровень}\label{tab:cooler-states}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{crrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Клапан} & \multicolumn{3}{c}{Гидроаккумулятор} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Охл., \% & Лок. & Глоб. & $q_{95}$ & Лок. & Глоб. & $q_{95}$ \\
+\midrule
+3 & 0,156 & 0,123 & 0,015 & 0,519 & 0,314 & 0,012 \\
+20 & 0,120 & 0,000 & 0,008 & 0,163 & 0,000 & 0,006 \\
+100 & 0,154 & \textminus{}0,004 & 0,006 & 0,260 & \textminus{}0,004 & 0,005 \\
+\bottomrule
+\end{tabular}}
+\par\smallskip{\scriptsize Лок.~--- KMeans внутри подгруппы; глоб.~--- глобальный KMeans, ограниченный теми же циклами; $q_{95}$~--- 95-й процентиль ARI при случайной перестановке метки.}
+\end{table}

@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+data/raw/batches/
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.fls
+report/*.fdb_latexmk
+report/*.blg
+report/*.bbl
+report/figures/*.pdf
+report/tables/*.tex
+data/processed/results.json
+report/report.pdf
+report.pdf
