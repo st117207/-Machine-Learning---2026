@@ -1,0 +1,14 @@
+\begin{table}[H]
+\centering
+\small
+\caption{Сравнение активаций при архитектуре 2 $\times$ 64}\label{tab:activations}
+\begin{tabular}{lrrrrr}
+\toprule
+Активация & Параметров & Macro-F1 (вал.) & Macro-F1 (тест) & Balanced acc. & Macro-AUC \\
+\midrule
+identity & 12806 & 0,869 & 0,567 & 0,610 & 0,891 \\
+relu & 12806 & 0,842 & 0,635 & 0,654 & 0,888 \\
+tanh & 12806 & 0,873 & 0,648 & 0,647 & 0,894 \\
+\bottomrule
+\end{tabular}
+\end{table}

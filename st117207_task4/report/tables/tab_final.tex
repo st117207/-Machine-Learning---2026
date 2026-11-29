@@ -1,0 +1,16 @@
+\begin{table}[H]
+\centering
+\small
+\caption{Финалисты: среднее $\pm$ стандартное отклонение по независимым запускам}\label{tab:final}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Модель & Запусков & Macro-F1 (вал.) & Macro-F1 (тест) & Balanced acc. & Macro-AUC \\
+\midrule
+MLP & 5 & 0,905~$\pm$~0,031 & 0,633~$\pm$~0,011 & 0,656~$\pm$~0,011 & 0,888~$\pm$~0,006 \\
+MLP + априорные & 5 & 0,746~$\pm$~0,032 & 0,535~$\pm$~0,019 & 0,582~$\pm$~0,019 & 0,842~$\pm$~0,014 \\
+\midrule
+Ансамбль MLP & 5 & --- & 0,639 & 0,663 & 0,892 \\
+\bottomrule
+\end{tabular}}
+\end{table}

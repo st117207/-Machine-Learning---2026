@@ -1,0 +1,19 @@
+\begin{table}[H]
+\centering
+\small
+\caption{Контрольные тесты конвейера}\label{tab:sanity}
+\begin{tabular}{lrrr}
+\toprule
+Тест & Модель & $R^2$ / accuracy & RMSE / balanced acc. \\
+\midrule
+$y=\sin x$ & MLP, tanh & 1,000 & 0,006 \\
+$y=\sin x$ & MLP, identity & 0,197 & 0,651 \\
+$y=\sin x$ & линейная регрессия & 0,195 & 0,652 \\
+\midrule
+Перемешанные метки & обучение & 0,192 & --- \\
+Перемешанные метки & тест, balanced acc. & --- & 0,171~$\pm$~0,021 \\
+Перемешанные метки & случай & --- & 0,167 \\
+Перемешанные метки & мажоритарный класс & --- & 0,172 \\
+\bottomrule
+\end{tabular}
+\end{table}
