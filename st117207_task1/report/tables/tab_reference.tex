@@ -1,0 +1,21 @@
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Прежняя модель (Lasso-max, обучение только на Исп. 1, $C=250$) против новых моделей LOTO}\label{tab:reference}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{3.9cm} rrrr rrrr}
+\toprule
+ & \multicolumn{4}{c}{Тест — Исп. 3} & \multicolumn{4}{c}{Тест — Исп. 2} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Модель & MAE & MAPE & $R^2$ & $\rho$ & MAE & MAPE & $R^2$ & $\rho$ \\
+\midrule
+Старая Lasso-max ($C=250$) & 292,4 & 71 & \ensuremath{-}1,62 & 0,63 & 25,9 & 30 & 0,47 & 0,78 \\
+Старая константа (медиана Исп. 1) & 211,7 & 80 & \ensuremath{-}0,36 & --- & 163,5 & 237 & \ensuremath{-}11,93 & --- \\
+Новая лучшая на Исп. 3 (P1): Lasso-dCAP-max & 284,8 & 72 & \ensuremath{-}1,53 & \ensuremath{-}0,46 & --- & --- & --- & --- \\
+Новая лучшая на Исп. 2 (P2): Lasso-dRUL-max & --- & --- & --- & --- & 256,9 & 337 & \ensuremath{-}34,99 & 0,74 \\
+Новая константа (медиана) & 256,9 & 70 & \ensuremath{-}1,08 & --- & 258,8 & 368 & \ensuremath{-}29,89 & --- \\
+Новая константа (среднее) & 212,3 & 80 & \ensuremath{-}0,37 & --- & 275,4 & 391 & \ensuremath{-}33,84 & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}

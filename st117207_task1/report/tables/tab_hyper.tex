@@ -2,24 +2,15 @@
 \centering
 \small
 \setlength{\tabcolsep}{3pt}
-\caption{Подобранные по кросс-валидации гиперпараметры моделей}\label{tab:hyper}
-\begin{tabular}{>{\raggedright\arraybackslash}p{2.7cm}c>{\raggedright\arraybackslash}p{3.3cm}cc}
+\caption{Гиперпараметры лучших моделей каждого сплита LOTO}\label{tab:hyper}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{1.2cm}p{3.4cm}cp{4.2cm}rrr}
 \toprule
-Модель & Призн. & Гиперпараметры & $p_{\text{эф}}$ & MAE КВ, ч \\
+Сплит & Модель & Призн. & Гиперпараметры & $p_{\text{эф}}$ & MAE КВ, ч & MAPE КВ, \% \\
 \midrule
-Базовая (медиана) & А &  & 1 & 254,4 \\
-МНК (наивная) & А &  & 37 & 287,2 \\
-МНК + цель min(RUL, C) & А & $C$=250 & 37 & 103,2 \\
-Полином + гребень & А & $\alpha$=100,000, $C$=300, $d$=1 & 37 & 81,3 \\
-Ridge & А & $\alpha$=100,000, $C$=300 & 37 & 81,3 \\
-Lasso & А & $\alpha$=0,316, $C$=300 & 28 & 81,0 \\
-Elastic Net & А & $\alpha$=0,056, $C$=300, $l_1$=0.1 & 35 & 81,1 \\
-МНК (наивная) & Б &  & 10 & 217,6 \\
-МНК + цель min(RUL, C) & Б & $C$=250 & 10 & 104,8 \\
-Полином + гребень & Б & $\alpha$=0,056, $C$=250, $d$=2 & 55 & 91,1 \\
-Ridge & Б & $\alpha$=316,228, $C$=250 & 10 & 103,3 \\
-Lasso & Б & $\alpha$=3,162, $C$=250 & 6 & 101,6 \\
-Elastic Net & Б & $\alpha$=0,562, $C$=250, $l_1$=0.9 & 9 & 103,2 \\
+P1 & Lasso-dCAP-max & 9 & $C$=250, $\alpha$=1,0000 & 6 & 73,8 & 71 \\
+P2 & Lasso-dRUL-max & 9 & $\alpha$=3,1623 & 6 & 157,7 & 110 \\
+P3 & Lasso-dCAP-top3 & 9 & $C$=400, $\alpha$=0,5623 & 7 & 91,2 & 95 \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}

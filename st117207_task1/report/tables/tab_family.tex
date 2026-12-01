@@ -1,0 +1,21 @@
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Лучшие представители семейств: выбранная по КВ (официально) и лучшая на тесте (оракул); MAPE, \% / MAE, ч}\label{tab:family}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{3.3cm} p{3.6cm} p{3.6cm} p{3.6cm}}
+\toprule
+Семейство & Тест — Исп. 1 & Тест — Исп. 2 & Тест — Исп. 3 \\
+\midrule
+Константа (медиана) & 128 / 197 & 368 / 259 & 70 / 257 \\
+Константа (среднее) & 145 / 203 & 391 / 275 & 80 / 212 \\
+max & КВ: Полином-max 156/347; тест: МНК-max 57/140 & КВ: Полином-max 173/161; тест: МНК-max 84/57 & КВ: Полином-max 68/252; тест: МНК-max 65/227 \\
+top3\_mean & КВ: Полином-top3 100/318; тест: Полином-top3 100/318 & КВ: Полином-top3 233/153; тест: ENet-top3 55/43 & КВ: Полином-top3 72/296; тест: МНК-top3 69/266 \\
+$\Delta$RUL & КВ: Lasso-dRUL-подш. 1070/866; тест: Lasso-dRUL-max 51/146 & КВ: Lasso-dRUL-подш. 624/514; тест: ENet-dRUL-top3 203/155 & КВ: Lasso-dRUL-подш. 114/218; тест: Ridge-dRUL-подш. 110/213 \\
+$\Delta$CAP & КВ: Lasso-dCAP-подш. 197/275; тест: ENet-dCAP-max 89/161 & КВ: Ridge-dCAP-подш. 405/293; тест: Lasso-dCAP-top3 183/129 & КВ: Lasso-dCAP-подш. 72/214; тест: Ridge-dCAP-подш. 72/214 \\
+$\Delta$log & КВ: Ridge-dlog-подш. 3507/2687; тест: Ridge-dlog-max 81/159 & КВ: Ridge-dlog-подш. 2573/9704; тест: Ridge-dlog-top3 91/73 & КВ: Ridge-dlog-подш. 96/189; тест: Lasso-dlog-подш. 46/109 \\
+по подшипникам & КВ: Ridge-подш. 348/456; тест: МНК-подш. 386/446 & КВ: Ridge-подш. 576/375; тест: Ridge-подш. 576/375 & КВ: Ridge-подш. 92/175; тест: Lasso-подш. 41/102 \\
+\bottomrule
+\end{tabular}}
+\end{table}

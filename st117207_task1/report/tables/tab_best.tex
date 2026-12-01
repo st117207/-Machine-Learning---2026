@@ -1,0 +1,23 @@
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Полные метрики лучших моделей LOTO и константных прогнозов}\label{tab:best}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{1.2cm}p{3.3cm} rrr rrr rr}
+\toprule
+Сплит & Модель & MAE КВ & MAPE КВ & MAE теста & MAPE теста & MAPE общ. & RMSE & $R^2$ & $\rho$ \\
+\midrule
+P1 & Lasso-dCAP-max & 73,8 & 71 & 284,8 & 72 & 145 & 348,3 & \ensuremath{-}1,53 & \ensuremath{-}0,46 \\
+P2 & Lasso-dRUL-max & 157,7 & 110 & 256,9 & 337 & 666 & 284,0 & \ensuremath{-}34,99 & 0,74 \\
+P3 & Lasso-dCAP-top3 & 91,2 & 95 & 214,6 & 182 & 214 & 244,3 & \ensuremath{-}0,08 & 0,37 \\
+\midrule
+P1 & Константа (мед.) & --- & --- & 256,9 & 70 & 175 & 315,4 & \ensuremath{-}1,08 & --- \\
+P2 & Константа (мед.) & --- & --- & 258,8 & 368 & 1453 & 263,1 & \ensuremath{-}29,89 & --- \\
+P3 & Константа (мед.) & --- & --- & 197,1 & 128 & 322 & 236,8 & \ensuremath{-}0,01 & --- \\
+P1 & Константа (ср.) & --- & --- & 212,3 & 80 & 255 & 255,9 & \ensuremath{-}0,37 & --- \\
+P2 & Константа (ср.) & --- & --- & 275,4 & 391 & 1529 & 279,4 & \ensuremath{-}33,84 & --- \\
+P3 & Константа (ср.) & --- & --- & 202,8 & 145 & 361 & 235,2 & 0,00 & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}

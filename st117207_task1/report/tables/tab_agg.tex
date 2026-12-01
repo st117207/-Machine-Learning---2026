@@ -1,0 +1,20 @@
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{MAPE (\%; RUL $\geq$ 24 ч) агрегаций \texttt{max} и \texttt{top3\_mean} на отложенных испытаниях}\label{tab:agg}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l rrrr rrrr}
+\toprule
+ & \multicolumn{4}{c}{\texttt{max} (9 признаков)} & \multicolumn{4}{c}{\texttt{top3\_mean} (9 признаков)} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Семейство & Исп. 1 & Исп. 2 & Исп. 3 & Среднее & Исп. 1 & Исп. 2 & Исп. 3 & Среднее \\
+\midrule
+МНК & 57 & 84 & 65 & 69 & 342 & 89 & 69 & 167 \\
+Ridge & 57 & 107 & 72 & 79 & 342 & 64 & 73 & 160 \\
+Lasso & 58 & 133 & 73 & 88 & 335 & 70 & 71 & 159 \\
+ENet & 57 & 131 & 73 & 87 & 335 & 55 & 72 & 154 \\
+Полином + Ridge & 156 & 173 & 68 & 132 & 100 & 233 & 72 & 135 \\
+\bottomrule
+\end{tabular}}
+\end{table}
