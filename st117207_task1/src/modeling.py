@@ -31,8 +31,12 @@
 * **Единая метрика сравнения~--- MAPE** по записям с ``RUL >= 24`` ч;
   дополнительно выводятся общий MAPE (по ``RUL > 0``), MAE, RMSE,
   ``R^2`` и ранговая корреляция Спирмена.
-* **Защита от утечки.** ``RangeClipper`` ограничивает признаки диапазоном
-  обучающей складки, стандартизация обучается только на складке,
+* **Защита от утечки.** Здоровый базовый уровень амплитудных признаков
+  вычисляется по фиксированному калибровочному окну из первых
+  ``CALIBRATION_RECORDS`` записей каждого испытания; это же окно полностью
+  исключается из обучения, кросс-валидации и теста, поэтому моделирование
+  начинается со следующей записи. ``RangeClipper`` ограничивает признаки
+  диапазоном обучающей складки, стандартизация обучается только на складке,
   ``TimeSeriesSplit(5)`` выполняется раздельно внутри каждого обучающего
   испытания. Отложенный тест используется один раз.
 
@@ -62,9 +66,9 @@ from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
 
-from config import (FEATURES_CSV, FIG_DIR, HOLDOUT_TEST_NAME, N_BOOTSTRAP,
-                    RANDOM_STATE, RESULTS_JSON, TAB_DIR, THIRD_TEST_NAME,
-                    TRAIN_TEST_NAME)
+from config import (CALIBRATION_RECORDS, FEATURES_CSV, FIG_DIR,
+                    HOLDOUT_TEST_NAME, N_BOOTSTRAP, RANDOM_STATE,
+                    RESULTS_JSON, TAB_DIR, THIRD_TEST_NAME, TRAIN_TEST_NAME)
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
@@ -103,6 +107,10 @@ plt.rcParams.update({
 def prepare_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str], list[str], list[str]]:
     """Добавляет нормированные и агрегированные признаки.
 
+    Амплитудные признаки нормируются на медиану первых
+    ``CALIBRATION_RECORDS`` записей каждого испытания (калибровочный
+    участок); сами эти записи затем исключаются из моделирования.
+
     Возвращает ``(df, feats_a, feats_b, feats_v)``:
 
     * ``feats_a``~--- конфигурация А «по подшипникам» (36 признаков);
@@ -113,9 +121,12 @@ def prepare_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str], list[st
     """
     df = df.copy().sort_values(["test", "t_start"]).reset_index(drop=True)
     acols = [f"b{b}_{s}" for b in (1, 2, 3, 4) for s in AMP]
-    # здоровый базовый уровень: медиана первых 10 % записей каждого испытания
+    # Здоровый базовый уровень: медиана строго первых CALIBRATION_RECORDS
+    # записей каждого испытания. Доля от общей длины испытания здесь не
+    # используется: она зависела бы от момента отказа и давала бы утечку
+    # информации о полной длительности эксперимента.
     baseline = df.groupby("test")[acols].transform(
-        lambda s: s.iloc[: max(1, int(0.1 * len(s)))].median())
+        lambda s: s.iloc[:CALIBRATION_RECORDS].median())
     for c in acols:
         df[c + "_logrel"] = np.log10(df[c] / baseline[c])
 
@@ -488,14 +499,37 @@ def build_specs(feats_a: list[str], feats_b: list[str],
     return specs
 
 
-def _data_summary(tests: dict[str, pd.DataFrame], proto: Protocol) -> dict:
+def _per_test_summary(tests: dict[str, pd.DataFrame]) -> dict[str, dict]:
+    return {
+        t: {
+            "n": int(len(g)),
+            "t_start": g["t_start"].min().strftime("%d.%m.%Y"),
+            "t_end": g["t_start"].max().strftime("%d.%m.%Y"),
+            "dur_h": float((g["t_start"].max() - g["t_start"].min())
+                           .total_seconds()) / 3600.0,
+            "rul_max": float(g["rul_h"].max()),
+            "rul_mean": float(g["rul_h"].mean()),
+            "rul_median": float(g["rul_h"].median()),
+        } for t, g in tests.items()
+    }
+
+
+def _data_summary(tests: dict[str, pd.DataFrame], proto: Protocol,
+                  full_tests: dict[str, pd.DataFrame] | None = None) -> dict:
     trn = pd.concat([tests[t] for t in proto.train_names])
     ho = tests[proto.test_name]
+    # Полные характеристики нужны для таблицы исходных испытаний; выборки
+    # n_train/n_test и статистики ресурса считаются уже без калибровочного
+    # участка (первые CALIBRATION_RECORDS записей каждого испытания).
+    per_test = _per_test_summary(tests)
+    raw_per_test = _per_test_summary(full_tests if full_tests is not None
+                                     else tests)
     return {
         "train_names": list(proto.train_names),
         "test_name": proto.test_name,
         "n_train": int(len(trn)),
         "n_test": int(len(ho)),
+        "calibration_records": int(CALIBRATION_RECORDS),
         "rul_max_train": float(trn["rul_h"].max()),
         "rul_max_test": float(ho["rul_h"].max()),
         "rul_mean_train": float(trn["rul_h"].mean()),
@@ -504,17 +538,8 @@ def _data_summary(tests: dict[str, pd.DataFrame], proto: Protocol) -> dict:
         "rul_median_test": float(ho["rul_h"].median()),
         "dur_train_h": float(trn["rul_h"].max()),
         "dur_test_h": float(ho["rul_h"].max()),
-        "per_test": {
-            t: {
-                "n": int(len(g)),
-                "t_start": g["t_start"].min().strftime("%d.%m.%Y"),
-                "t_end": g["t_start"].max().strftime("%d.%m.%Y"),
-                "dur_h": float(g["rul_h"].max()),
-                "rul_max": float(g["rul_h"].max()),
-                "rul_mean": float(g["rul_h"].mean()),
-                "rul_median": float(g["rul_h"].median()),
-            } for t, g in tests.items()
-        },
+        "per_test": per_test,
+        "raw_per_test": raw_per_test,
     }
 
 
@@ -544,7 +569,8 @@ def _select_1se(results: dict[str, dict], keys: list[str]):
 
 def run_protocol(proto: Protocol, tests: dict[str, pd.DataFrame],
                  feats_a: list[str], feats_b: list[str],
-                 feats_v: list[str]) -> dict:
+                 feats_v: list[str],
+                 full_tests: dict[str, pd.DataFrame] | None = None) -> dict:
     """Обучение всех моделей одного сплита LOTO и оценка на отложенном тесте."""
     trn = pd.concat([tests[t] for t in proto.train_names]).reset_index(drop=True)
     tst = tests[proto.test_name]
@@ -671,7 +697,7 @@ def run_protocol(proto: Protocol, tests: dict[str, pd.DataFrame],
                 best_perbearing_key=best_perbearing_key,
                 k_min=k_min, thr_1se=float(thr),
                 within_1se=within, family_best=family_best,
-                data_summary=_data_summary(tests, proto))
+                data_summary=_data_summary(tests, proto, full_tests))
 
 
 # ---------------------------------------------------------------------------
@@ -768,8 +794,9 @@ def residual_diagnostics(tst: pd.DataFrame, yt: np.ndarray,
 # Рисунки
 # ---------------------------------------------------------------------------
 
-def _t_hours(t: pd.Series) -> np.ndarray:
-    return (t - t.iloc[0]).dt.total_seconds().to_numpy() / 3600.0
+def _t_hours(t: pd.Series, origin: pd.Timestamp | None = None) -> np.ndarray:
+    t0 = t.iloc[0] if origin is None else origin
+    return (t - t0).dt.total_seconds().to_numpy() / 3600.0
 
 
 def _rec_by_test(recs: list[dict]) -> dict[str, dict]:
@@ -808,17 +835,20 @@ def _fam_value(rec: dict, fam: str, metric: str) -> float:
 
 
 def make_figures(recs: list[dict], ref: dict,
-                 tests: dict[str, pd.DataFrame], feats_b: list[str]) -> None:
+                 tests: dict[str, pd.DataFrame], feats_b: list[str],
+                 full_tests: dict[str, pd.DataFrame] | None = None) -> None:
     rbt = _rec_by_test(recs)
     tests_order = [TRAIN_TEST_NAME, HOLDOUT_TEST_NAME, THIRD_TEST_NAME]
     colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"]
+    plot_tests = full_tests if full_tests is not None else tests
+    origins = {t: plot_tests[t]["t_start"].iloc[0] for t in tests_order}
 
     # 1. Деградация: RMS по подшипникам во всех трёх испытаниях
     fig, axes = plt.subplots(1, 3, figsize=(6.7, 2.6), sharey=False)
     for ax, name, ttl in [(axes[0], TRAIN_TEST_NAME, "Испытание 1"),
                           (axes[1], HOLDOUT_TEST_NAME, "Испытание 2"),
                           (axes[2], THIRD_TEST_NAME, "Испытание 3")]:
-        g = tests[name]
+        g = plot_tests[name]
         t_ = _t_hours(g["t_start"])
         for b in range(1, 5):
             ax.plot(t_, g[f"b{b}_rms"], color=colors[b - 1], lw=0.9,
@@ -838,7 +868,7 @@ def make_figures(recs: list[dict], ref: dict,
             (axes[0], TRAIN_TEST_NAME, "Испытание 1, подшипник 3", 3),
             (axes[1], HOLDOUT_TEST_NAME, "Испытание 2, подшипник 1", 1),
             (axes[2], THIRD_TEST_NAME, "Испытание 3, подшипник 3", 3)]:
-        g = tests[name]
+        g = plot_tests[name]
         t_ = _t_hours(g["t_start"])
         ax.stackplot(t_, *[g[f"b{b}_{bd}"].to_numpy() for bd in BANDS],
                      labels=labels, alpha=0.85, linewidth=0.2)
@@ -933,7 +963,7 @@ def make_figures(recs: list[dict], ref: dict,
     if key_res is not None:
         model_r, _, _, _, yte_r, pred_r = rec3["fitted"][key_res]
         g = tests[THIRD_TEST_NAME]
-        t_ = _t_hours(g["t_start"])
+        t_ = _t_hours(g["t_start"], origins[THIRD_TEST_NAME])
         base = float(getattr(model_r, "y_base_", np.nan))
         fig, ax = plt.subplots(figsize=(6.5, 3.1))
         ax.plot(t_, yte_r, color="k", lw=1.2, label="измерено")
@@ -996,7 +1026,7 @@ def make_figures(recs: list[dict], ref: dict,
     # Д1. Эксцесс по подшипникам
     fig, axes = plt.subplots(1, 3, figsize=(6.7, 2.7), sharey=False)
     for name, ax in zip(tests_order, axes):
-        g = tests[name]
+        g = plot_tests[name]
         t_ = _t_hours(g["t_start"])
         for b in range(1, 5):
             ax.plot(t_, g[f"b{b}_kurt"], color=colors[b - 1], lw=0.9,
@@ -1058,6 +1088,8 @@ def make_tables(recs: list[dict], ref: dict) -> None:
     rbt = _rec_by_test(recs)
     tests_order = [TRAIN_TEST_NAME, HOLDOUT_TEST_NAME, THIRD_TEST_NAME]
     per = recs[0]["data_summary"]["per_test"]
+    raw = recs[0]["data_summary"].get("raw_per_test", per)
+    ncal = recs[0]["data_summary"].get("calibration_records", CALIBRATION_RECORDS)
 
     # --- Таблица 1: характеристика испытаний ---
     roles = {
@@ -1071,23 +1103,25 @@ def make_tables(recs: list[dict], ref: dict) -> None:
         r"\caption{Характеристика исходных испытаний}\label{tab:data}",
         r"\begin{tabular}{p{2.7cm}p{3.1cm}p{3.1cm}p{3.1cm}}", r"\toprule",
         r"Параметр & Исп. 1 & Исп. 2 & Исп. 3 \\", r"\midrule",
-        f"Число записей & {per[TRAIN_TEST_NAME]['n']} & "
+        f"Число записей (исходное) & {raw[TRAIN_TEST_NAME]['n']} & "
+        f"{raw[HOLDOUT_TEST_NAME]['n']} & {raw[THIRD_TEST_NAME]['n']} \\\\",
+        f"Записей после калибровки ({ncal}) & {per[TRAIN_TEST_NAME]['n']} & "
         f"{per[HOLDOUT_TEST_NAME]['n']} & {per[THIRD_TEST_NAME]['n']} \\\\",
-        f"Период & {per[TRAIN_TEST_NAME]['t_start']} --- "
-        f"{per[TRAIN_TEST_NAME]['t_end']} & "
-        f"{per[HOLDOUT_TEST_NAME]['t_start']} --- "
-        f"{per[HOLDOUT_TEST_NAME]['t_end']} & "
-        f"{per[THIRD_TEST_NAME]['t_start']} --- "
-        f"{per[THIRD_TEST_NAME]['t_end']} \\\\",
-        f"Длительность, ч & {fmt(per[TRAIN_TEST_NAME]['dur_h'], 1)} & "
-        f"{fmt(per[HOLDOUT_TEST_NAME]['dur_h'], 1)} & "
-        f"{fmt(per[THIRD_TEST_NAME]['dur_h'], 1)} \\\\",
-        f"Средний ресурс, ч & {fmt(per[TRAIN_TEST_NAME]['rul_mean'], 1)} & "
-        f"{fmt(per[HOLDOUT_TEST_NAME]['rul_mean'], 1)} & "
-        f"{fmt(per[THIRD_TEST_NAME]['rul_mean'], 1)} \\\\",
-        f"Медиана ресурса, ч & {fmt(per[TRAIN_TEST_NAME]['rul_median'], 1)} & "
-        f"{fmt(per[HOLDOUT_TEST_NAME]['rul_median'], 1)} & "
-        f"{fmt(per[THIRD_TEST_NAME]['rul_median'], 1)} \\\\",
+        f"Период & {raw[TRAIN_TEST_NAME]['t_start']} --- "
+        f"{raw[TRAIN_TEST_NAME]['t_end']} & "
+        f"{raw[HOLDOUT_TEST_NAME]['t_start']} --- "
+        f"{raw[HOLDOUT_TEST_NAME]['t_end']} & "
+        f"{raw[THIRD_TEST_NAME]['t_start']} --- "
+        f"{raw[THIRD_TEST_NAME]['t_end']} \\\\",
+        f"Длительность, ч & {fmt(raw[TRAIN_TEST_NAME]['dur_h'], 1)} & "
+        f"{fmt(raw[HOLDOUT_TEST_NAME]['dur_h'], 1)} & "
+        f"{fmt(raw[THIRD_TEST_NAME]['dur_h'], 1)} \\\\",
+        f"Средний ресурс, ч & {fmt(raw[TRAIN_TEST_NAME]['rul_mean'], 1)} & "
+        f"{fmt(raw[HOLDOUT_TEST_NAME]['rul_mean'], 1)} & "
+        f"{fmt(raw[THIRD_TEST_NAME]['rul_mean'], 1)} \\\\",
+        f"Медиана ресурса, ч & {fmt(raw[TRAIN_TEST_NAME]['rul_median'], 1)} & "
+        f"{fmt(raw[HOLDOUT_TEST_NAME]['rul_median'], 1)} & "
+        f"{fmt(raw[THIRD_TEST_NAME]['rul_median'], 1)} \\\\",
         r"Отказавший подшипник & №3 (внутр.), №4 (ролики) & "
         r"№1 (наружн.) & №3 (наружн.) \\",
         f"Роль в LOTO & {roles[TRAIN_TEST_NAME]} & "
@@ -1343,13 +1377,19 @@ def make_macros(recs: list[dict], ref: dict) -> None:
 
     # данные
     per = recs[0]["data_summary"]["per_test"]
+    raw = recs[0]["data_summary"].get("raw_per_test", per)
+    add("CalibRecords", recs[0]["data_summary"].get("calibration_records",
+                                                    CALIBRATION_RECORDS))
+    add("CalibLast", int(recs[0]["data_summary"].get(
+        "calibration_records", CALIBRATION_RECORDS)) - 1)
     for t in (TRAIN_TEST_NAME, HOLDOUT_TEST_NAME, THIRD_TEST_NAME):
         suf = TEST_SUFFIX[t]
-        add(f"NTest{suf}", per[t]["n"])
-        add(f"DurTest{suf}", fmt(per[t]["dur_h"], 1))
-        add(f"RulMedTest{suf}", fmt(per[t]["rul_median"], 1))
-        add(f"RulMeanTest{suf}", fmt(per[t]["rul_mean"], 1))
-        add(f"RulMaxTest{suf}", fmt(per[t]["rul_max"], 1))
+        add(f"NTest{suf}", raw[t]["n"])
+        add(f"DurTest{suf}", fmt(raw[t]["dur_h"], 1))
+        add(f"RulMedTest{suf}", fmt(raw[t]["rul_median"], 1))
+        add(f"RulMeanTest{suf}", fmt(raw[t]["rul_mean"], 1))
+        add(f"RulMaxTest{suf}", fmt(raw[t]["rul_max"], 1))
+        add(f"NModelTest{suf}", per[t]["n"])
 
     add("NProtocols", len(recs))
     add("NFeaturesMax", 9)
@@ -1540,10 +1580,16 @@ def main(only_tables: bool = False) -> None:
 
     df_raw = pd.read_csv(FEATURES_CSV, parse_dates=["t_start"])
     df, feats_a, feats_b, feats_v = prepare_features(df_raw)
-    tests = {t: df[df["test"] == t].reset_index(drop=True)
-             for t in (TRAIN_TEST_NAME, HOLDOUT_TEST_NAME, THIRD_TEST_NAME)}
+    tests_full = {t: df[df["test"] == t].reset_index(drop=True)
+                  for t in (TRAIN_TEST_NAME, HOLDOUT_TEST_NAME, THIRD_TEST_NAME)}
+    # Калибровочный участок (первые CALIBRATION_RECORDS записей каждого
+    # испытания) исключается из всех этапов моделирования: обучения,
+    # кросс-валидации, отложенного теста и расчёта y_base.
+    tests = {t: g.iloc[CALIBRATION_RECORDS:].reset_index(drop=True)
+             for t, g in tests_full.items()}
 
-    recs = [run_protocol(proto, tests, feats_a, feats_b, feats_v)
+    recs = [run_protocol(proto, tests, feats_a, feats_b, feats_v,
+                         full_tests=tests_full)
             for proto in PROTOCOLS]
     ref = run_reference(tests, feats_b)
 
@@ -1557,7 +1603,7 @@ def main(only_tables: bool = False) -> None:
     rec3["resid_corr"] = residual_diagnostics(
         tests[THIRD_TEST_NAME], yte, pred, feats_b)
 
-    make_figures(recs, ref, tests, feats_b)
+    make_figures(recs, ref, tests, feats_b, full_tests=tests_full)
     make_tables(recs, ref)
     make_macros(recs, ref)
 
